@@ -1,6 +1,8 @@
 """Player making model: hierarchical Bayesian effects on top of the league make model."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -13,10 +15,11 @@ from numpyro.infer import MCMC, NUTS
 from scipy.sparse import csr_matrix
 from scipy.special import expit, logit
 
-from esa.modules.shot_dna.config import ShotDnaConfig
+from esa.modules.shot_dna.config import ShotDnaConfig, ShotDnaError
 
 _P_MIN = 1e-4
 _DRAW_CHUNK = 100  # draws × rows can be too large for memory in one array
+_ATTEMPT_BUCKETS = (("1-19", 1, 19), ("20-49", 20, 49), ("50+", 50, None))
 
 
 @dataclass
@@ -66,8 +69,39 @@ def model(player_idx, basis_idx, offset, attempts, n_players, n_bases, cfg, make
     numpyro.sample("makes", dist.Binomial(attempts, logits=log_odds), obs=makes)
 
 
+def _check_basis(rows: pd.DataFrame, n_bases: int) -> None:
+    if not rows["basis_k"].between(1, n_bases).all():
+        raise ShotDnaError(f"a basis_k is out of the range 1 to {n_bases}")
+
+
+def chain_diagnostics(samples: Mapping[str, Any]) -> tuple[float, float]:
+    """The largest R-hat and the smallest ESS. Both are NaN if any value is not finite."""
+    stats = mcmc_summary(dict(samples), group_by_chain=True)
+    r_hat = np.concatenate([np.ravel(site["r_hat"]) for site in stats.values()])
+    n_eff = np.concatenate([np.ravel(site["n_eff"]) for site in stats.values()])
+    if not (np.isfinite(r_hat).all() and np.isfinite(n_eff).all()):
+        return float("nan"), float("nan")
+    return float(r_hat.max()), float(n_eff.min())
+
+
+def check_diagnostics(post: Posterior, config: ShotDnaConfig) -> None:
+    """Raise ShotDnaError for a fit that must not replace the last good results."""
+    if not (np.isfinite(post.max_rhat) and np.isfinite(post.min_ess)):
+        raise ShotDnaError("MCMC diagnostics are not finite")
+    if post.max_rhat > config.max_rhat_limit:
+        raise ShotDnaError(
+            f"MCMC did not converge: r_hat {post.max_rhat:.3f} > {config.max_rhat_limit}"
+        )
+    share = post.divergences / len(post.mu)
+    if share > config.max_divergence_share:
+        raise ShotDnaError(
+            f"MCMC has too many divergences: {post.divergences} of {len(post.mu)} draws"
+        )
+
+
 def fit_effects(rows: pd.DataFrame, *, n_bases: int, config: ShotDnaConfig) -> Posterior:
     """Fit the player effects with NUTS and return the draws and the diagnostics."""
+    _check_basis(rows, n_bases)
     player_ids, player_idx = np.unique(rows["player_id"].to_numpy(), return_inverse=True)
     mcmc = MCMC(
         NUTS(model, target_accept_prob=config.target_accept),
@@ -90,9 +124,7 @@ def fit_effects(rows: pd.DataFrame, *, n_bases: int, config: ShotDnaConfig) -> P
         extra_fields=("diverging",),
     )
 
-    stats = mcmc_summary(mcmc.get_samples(group_by_chain=True), group_by_chain=True)
-    max_rhat = max(float(np.nanmax(site["r_hat"])) for site in stats.values())
-    min_ess = min(float(np.nanmin(site["n_eff"])) for site in stats.values())
+    max_rhat, min_ess = chain_diagnostics(mcmc.get_samples(group_by_chain=True))
 
     samples = {name: np.asarray(value) for name, value in mcmc.get_samples().items()}
     alpha = samples["s_a"][:, None] * samples["z_a"]
@@ -119,6 +151,7 @@ def _group_matrix(groups: list[np.ndarray], n_groups: int) -> csr_matrix:
 def summarize(rows: pd.DataFrame, post: Posterior) -> pd.DataFrame:
     """One row for each player and basis (0 = all bases), with a 90% interval."""
     n_players, n_bases = post.effect.shape[1:]
+    _check_basis(rows, n_bases)
     width = n_bases + 1
     j = np.searchsorted(post.player_ids, rows["player_id"].to_numpy())
     k = rows["basis_k"].to_numpy() - 1
@@ -139,19 +172,17 @@ def summarize(rows: pd.DataFrame, post: Posterior) -> pd.DataFrame:
         player = league + post.effect[chunk][:, j, k]
         gain = (expit(player) - expit(league)) * n * value
         points[chunk] = np.asarray(G @ gain.T).T[:, has_shots]
-    points = 100 * points / attempts[has_shots].astype(np.float32)
+    per100 = 100 * points / attempts[has_shots].astype(np.float32)
 
     def on_groups(values: np.ndarray) -> np.ndarray:
         result = np.full(n_players * width, np.nan)
         result[has_shots] = values
         return result
 
-    low, high = np.quantile(points, [0.05, 0.95], axis=0)
+    low, high = np.quantile(per100, [0.05, 0.95], axis=0)
     raw = 100 * np.asarray(G @ (value * (makes - n * expit(offset))))[has_shots]
     effect_mean = np.column_stack([post.alpha.mean(axis=0), post.effect.mean(axis=0)])
-    effect_sd = np.column_stack(
-        [post.alpha.std(axis=0, ddof=1), post.effect.std(axis=0, ddof=1)]
-    )
+    effect_sd = np.column_stack([post.alpha.std(axis=0, ddof=1), post.effect.std(axis=0, ddof=1)])
     return pd.DataFrame(
         {
             "player_id": np.repeat(post.player_ids, width),
@@ -159,7 +190,7 @@ def summarize(rows: pd.DataFrame, post: Posterior) -> pd.DataFrame:
             "attempts": attempts.astype(int),
             "effect_mean": effect_mean.ravel().astype(float),
             "effect_sd": effect_sd.ravel().astype(float),
-            "pae_per100_mean": on_groups(points.mean(axis=0)),
+            "pae_per100_mean": on_groups(per100.mean(axis=0)),
             "pae_per100_lo": on_groups(low),
             "pae_per100_hi": on_groups(high),
             "raw_pae_per100": on_groups(raw / attempts[has_shots]),
@@ -167,13 +198,31 @@ def summarize(rows: pd.DataFrame, post: Posterior) -> pd.DataFrame:
     )
 
 
-def _coverage_rows(subgroup: str, simulated: np.ndarray, observed: np.ndarray) -> list[tuple]:
-    n_groups = len(observed)
-    share = float("nan")
-    if n_groups:
-        low, high = np.quantile(simulated, [0.05, 0.95], axis=0)
-        share = float(((observed >= low) & (observed <= high)).mean())
-    return [("coverage_90", subgroup, share), ("n_groups", subgroup, float(n_groups))]
+def _randomized_pit(
+    simulated: np.ndarray, observed: np.ndarray, rng: np.random.Generator
+) -> np.ndarray:
+    """P(X < y) + V · P(X = y). Without V, integer counts over-cover small groups."""
+    below = (simulated < observed).mean(axis=0)
+    equal = (simulated == observed).mean(axis=0)
+    return below + rng.random(len(observed)) * equal
+
+
+def _coverage_rows(subgroup: str, pit: np.ndarray) -> list[tuple[str, str, float]]:
+    share = float(((pit >= 0.05) & (pit <= 0.95)).mean()) if len(pit) else float("nan")
+    return [("coverage_90", subgroup, share), ("n_groups", subgroup, float(len(pit)))]
+
+
+def _coverage_frame(
+    pit_basis: np.ndarray, attempts_basis: np.ndarray, pit_total: np.ndarray
+) -> pd.DataFrame:
+    rows = _coverage_rows("player_basis", pit_basis)
+    for label, low, high in _ATTEMPT_BUCKETS:
+        mask = attempts_basis >= low
+        if high is not None:
+            mask &= attempts_basis <= high
+        rows += _coverage_rows(f"player_basis attempts {label}", pit_basis[mask])
+    rows += _coverage_rows("player_total", pit_total)
+    return pd.DataFrame(rows, columns=["metric", "subgroup", "value"])
 
 
 def coverage(
@@ -181,14 +230,11 @@ def coverage(
 ) -> pd.DataFrame:
     """The share of held-out groups whose makes are in the 90% predictive interval."""
     known = rows_b[rows_b["player_id"].isin(post_a.player_ids)]
-    columns = ["metric", "subgroup", "value"]
     if known.empty:
-        empty = np.empty((0, 0))
-        rows = _coverage_rows("player_basis", empty, np.empty(0))
-        rows += _coverage_rows("player_total", empty, np.empty(0))
-        return pd.DataFrame(rows, columns=columns)
+        return _coverage_frame(np.empty(0), np.empty(0), np.empty(0))
 
     n_bases = post_a.effect.shape[2]
+    _check_basis(known, n_bases)
     j = np.searchsorted(post_a.player_ids, known["player_id"].to_numpy())
     k = known["basis_k"].to_numpy() - 1
     n = known["attempts"].to_numpy(dtype=int)
@@ -214,6 +260,6 @@ def coverage(
         sim_basis[positions] = np.asarray(G_basis @ simulated.T).T
         sim_total[positions] = np.asarray(G_total @ simulated.T).T
 
-    rows = _coverage_rows("player_basis", sim_basis, np.asarray(G_basis @ makes))
-    rows += _coverage_rows("player_total", sim_total, np.asarray(G_total @ makes))
-    return pd.DataFrame(rows, columns=columns)
+    pit_basis = _randomized_pit(sim_basis, np.asarray(G_basis @ makes), rng)
+    pit_total = _randomized_pit(sim_total, np.asarray(G_total @ makes), rng)
+    return _coverage_frame(pit_basis, np.asarray(G_basis @ n), pit_total)
