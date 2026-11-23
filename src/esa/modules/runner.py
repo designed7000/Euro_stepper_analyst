@@ -8,7 +8,7 @@ from datetime import date, datetime
 import duckdb
 
 from esa.clock import utc_now
-from esa.modules.context import Context, create_outputs, quote
+from esa.modules.context import Context, create_outputs, quote, stored_columns
 from esa.modules.contract import (
     Manifest,
     ManifestError,
@@ -43,26 +43,29 @@ def order_modules(modules: Sequence[Module]) -> list[Module]:
             raise ManifestError(f"module {name} is registered more than one time")
         by_name[name] = module
 
+    dependencies = {name: _dependencies(m.manifest, by_name) for name, m in by_name.items()}
     ordered: list[Module] = []
     done: set[str] = set()
-    path: list[str] = []
-
-    def visit(name: str) -> None:
-        if name in done:
-            return
-        if name in path:
-            cycle = [*path[path.index(name) :], name]
-            raise ManifestError(f"module cycle: {' -> '.join(cycle)}")
-        path.append(name)
-        for dependency in _dependencies(by_name[name].manifest, by_name):
-            visit(dependency)
-        path.pop()
-        done.add(name)
-        ordered.append(by_name[name])
-
-    for name in by_name:
-        visit(name)
+    remaining = list(by_name)
+    while remaining:
+        # The first ready module in registry order keeps independent modules in sequence.
+        ready = next((n for n in remaining if done.issuperset(dependencies[n])), None)
+        if ready is None:
+            raise ManifestError(f"module cycle: {_cycle(remaining, dependencies, done)}")
+        remaining.remove(ready)
+        done.add(ready)
+        ordered.append(by_name[ready])
     return ordered
+
+
+def _cycle(remaining: list[str], dependencies: dict[str, list[str]], done: set[str]) -> str:
+    """Follow unmet dependencies until a module repeats, and return that path."""
+    path = [remaining[0]]
+    while True:
+        following = next(d for d in dependencies[path[-1]] if d not in done)
+        if following in path:
+            return " -> ".join([*path[path.index(following) :], following])
+        path.append(following)
 
 
 def _dependencies(manifest: Manifest, by_name: dict[str, Module]) -> list[str]:
@@ -87,9 +90,11 @@ def published_seasons(first_season: int, today: date) -> tuple[str, ...]:
 
 def _ensure_table(con: duckdb.DuckDBPyConnection) -> None:
     con.execute("create schema if not exists ops")
+    con.execute("create sequence if not exists ops.module_run_seq")
     con.execute(
         """
         create table if not exists ops.module_run (
+            id bigint not null default nextval('ops.module_run_seq'),
             module varchar not null,
             version varchar not null,
             step varchar not null,
@@ -104,27 +109,56 @@ def _ensure_table(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def _prepared_version(con: duckdb.DuckDBPyConnection, module: str) -> str | None:
-    row = con.execute(
+    # fetchall: a fetchone leaves the result open, and con.register then fails.
+    rows = con.execute(
         """
         select version from ops.module_run
         where module = ? and step = 'prepare' and status = 'ok'
-        order by finished_at desc, rowid desc
+        order by id desc
         limit 1
         """,
         [module],
-    ).fetchone()
-    return row[0] if row else None
+    ).fetchall()
+    return rows[0][0] if rows else None
 
 
 def _done_seasons(con: duckdb.DuckDBPyConnection, module: str, version: str) -> set[str]:
+    """Seasons with an ok row since the latest prepare. Older rows describe dropped tables."""
     rows = con.execute(
         """
         select distinct season from ops.module_run
         where module = ? and version = ? and step = 'season' and status = 'ok'
+          and id > (
+              select max(id) from ops.module_run
+              where module = ? and step = 'prepare' and status = 'ok'
+          )
         """,
-        [module, version],
+        [module, version, module],
     ).fetchall()
     return {row[0] for row in rows}
+
+
+def _has_season_rows(con: duckdb.DuckDBPyConnection, manifest: Manifest, season: str) -> bool:
+    """False if each by-season output is empty for the season, for example before a backfill."""
+    tables = [t for t in manifest.outputs if t.by_season]
+    if not tables:
+        return True
+    return any(
+        con.execute(
+            f"select 1 from {quote(manifest.name)}.{quote(t.name)} where season = ? limit 1",
+            [season],
+        ).fetchall()
+        for t in tables
+    )
+
+
+def _check_tables_exist(con: duckdb.DuckDBPyConnection, manifest: Manifest) -> None:
+    """A table that is new with no new version would have no rows for past seasons."""
+    for table in manifest.outputs:
+        if stored_columns(con, manifest.name, table.name) is None:
+            raise ManifestError(
+                f"{manifest.name}.{table.name}: new table; change the module version"
+            )
 
 
 class _StepLog:
@@ -151,7 +185,11 @@ class _StepLog:
     def end(self, status: str = "ok", message: str | None = None) -> None:
         finished = self._now()
         self._con.execute(
-            "insert into ops.module_run values (?, ?, ?, ?, ?, ?, ?, ?)",
+            """
+            insert into ops.module_run
+                (module, version, step, season, status, started_at, finished_at, message)
+            values (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
             [
                 self._manifest.name,
                 self._manifest.version,
@@ -184,6 +222,8 @@ def _run_module(
         is_new = _prepared_version(con, manifest.name) != manifest.version
         if is_new:
             con.execute(f"drop schema if exists {quote(manifest.name)} cascade")
+        else:
+            _check_tables_exist(con, manifest)
         create_outputs(con, manifest)
         if is_new:
             log.begin("prepare")
@@ -193,7 +233,11 @@ def _run_module(
         # After a new version, old 'ok' rows of the same version describe dropped tables.
         done = set() if is_new else _done_seasons(con, manifest.name, manifest.version)
         for season in seasons:
-            if season == current or season not in done:
+            if (
+                season == current
+                or season not in done
+                or not _has_season_rows(con, manifest, season)
+            ):
                 log.begin("season", season)
                 module.run_season(ctx, season)
                 log.end()
@@ -236,7 +280,9 @@ def run_modules(
     def report(result: StepResult) -> None:
         results.append(result)
         if on_step is not None:
-            on_step(result)
+            # A failed print (a closed pipe) must not roll back the run or hide its cause.
+            with contextlib.suppress(Exception):
+                on_step(result)
 
     for module in ordered:
         _run_module(con, module, seasons, current, now, report)

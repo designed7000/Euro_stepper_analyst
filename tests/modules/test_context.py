@@ -135,3 +135,19 @@ def test_stored_columns(ctx, con):
         ("value", "DOUBLE"),
     ]
     assert stored_columns(con, "toy", "absent") is None
+
+
+def test_key_that_is_duplicate_after_the_cast_changes_nothing(con):
+    table = OutputTable(
+        "ranked",
+        (Column("rank", "INTEGER"), Column("value", "DOUBLE")),
+        key=("rank",),
+        by_season=False,
+    )
+    manifest = Manifest("toy", "1", (), (table, VALIDATION_TABLE))
+    create_outputs(con, manifest)
+    ctx = Context(con, manifest, published_seasons=("2025-26",), current_season="2025-26")
+    ctx.write("ranked", pd.DataFrame({"rank": [5], "value": [1.0]}), scope={})
+    with pytest.raises(ModuleOutputError, match="key"):
+        ctx.write("ranked", pd.DataFrame({"rank": [1.2, 1.4], "value": [2.0, 3.0]}), scope={})
+    assert con.execute("select rank, value from toy.ranked").fetchall() == [(5, 1.0)]

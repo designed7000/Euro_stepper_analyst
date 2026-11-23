@@ -11,6 +11,11 @@ if TYPE_CHECKING:
 
 COLUMN_TYPES = frozenset({"VARCHAR", "BIGINT", "INTEGER", "DOUBLE", "BOOLEAN", "DATE"})
 
+# The runner drops the schema of a module on a new version, so a module may not own these.
+RESERVED_SCHEMAS = frozenset(
+    {"core", "staging", "ops", "main", "information_schema", "pg_catalog", "temp", "system"}
+)
+
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]*")
 _INPUT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*")
 
@@ -93,6 +98,8 @@ def check_manifest(m: Manifest) -> None:
     """Raise ManifestError if the manifest breaks a rule of the contract."""
     if not _IDENTIFIER.fullmatch(m.name):
         raise ManifestError(f"module name {m.name!r} is not a lowercase identifier")
+    if m.name in RESERVED_SCHEMAS:
+        raise ManifestError(f"module name {m.name!r} is a reserved schema")
 
     names = [table.name for table in m.outputs]
     for name in names:
