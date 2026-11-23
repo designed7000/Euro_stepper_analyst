@@ -54,9 +54,7 @@ def _effects(dna, k, value=0.0, sd=1.0):
 def _random_dna(n=40, k=4, seed=0):
     rng = np.random.default_rng(seed)
     weights = rng.dirichlet(np.ones(k), size=n)
-    rows = [
-        ("2023-24" if i % 2 else "2024-25", i // 2 + 1, *weights[i].tolist()) for i in range(n)
-    ]
+    rows = [("2023-24" if i % 2 else "2024-25", i // 2 + 1, *weights[i].tolist()) for i in range(n)]
     return _dna(rows, k)
 
 
@@ -146,7 +144,9 @@ def test_nearest_with_all_candidates_agrees_with_brute_force():
             if dna.at[j, "player_id"] != row["player_id"]
         ]
         expected = [(s, p) for _, s, p in sorted(others)[:3]]
-        got = result[(result["season"] == row["season"]) & (result["player_id"] == row["player_id"])]
+        got = result[
+            (result["season"] == row["season"]) & (result["player_id"] == row["player_id"])
+        ]
         assert list(zip(got["other_season"], got["other_player_id"], strict=True)) == expected
 
 

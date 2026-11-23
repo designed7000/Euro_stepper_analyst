@@ -21,14 +21,34 @@ class Region:
 
 REGIONS = {
     "rim": Region(
-        (0.0, 0.5), 1.5, 0.3, "Driving Layup Shot", "Restricted Area", "Center(C)",
-        "Less Than 8 ft.", 2,
+        (0.0, 0.5),
+        1.5,
+        0.3,
+        "Driving Layup Shot",
+        "Restricted Area",
+        "Center(C)",
+        "Less Than 8 ft.",
+        2,
     ),
     "corner3": Region(
-        (-22.0, 1.0), 1.0, -0.5, "Jump Shot", "Left Corner 3", "Left Side(L)", "24+ ft.", 3,
+        (-22.0, 1.0),
+        1.0,
+        -0.5,
+        "Jump Shot",
+        "Left Corner 3",
+        "Left Side(L)",
+        "24+ ft.",
+        3,
     ),
     "top3": Region(
-        (0.0, 25.5), 2.0, -0.6, "Jump Shot", "Above the Break 3", "Center(C)", "24+ ft.", 3,
+        (0.0, 25.5),
+        2.0,
+        -0.6,
+        "Jump Shot",
+        "Above the Break 3",
+        "Center(C)",
+        "24+ ft.",
+        3,
     ),
 }
 

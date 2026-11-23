@@ -124,9 +124,7 @@ def stability(Hs: list[np.ndarray]) -> float:
     return float(np.mean(scores))
 
 
-def heldout_loglik(
-    H: np.ndarray, X_a: np.ndarray, counts_b: np.ndarray, *, max_iter: int
-) -> float:
+def heldout_loglik(H: np.ndarray, X_a: np.ndarray, counts_b: np.ndarray, *, max_iter: int) -> float:
     """Mean log-likelihood of the shots of half B, with weights from half A."""
     W = weights(X_a, H, max_iter=max_iter)
     p = W @ H
