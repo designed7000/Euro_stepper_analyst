@@ -67,9 +67,15 @@ def in_workers(
                 on_done(positions[future], result)
         results = [future.result() for future in futures]
     except BaseException:  # also Ctrl-C: do not wait for the running tasks
-        for process in list((pool._processes or {}).values()):
-            process.terminate()
-        pool.shutdown(cancel_futures=True)
+        # `_processes` is private: checked on CPython 3.12.5. There is no public way to stop
+        # a running task before Python 3.14.
+        processes = getattr(pool, "_processes", None)
+        if processes is None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        else:
+            for process in list(processes.values()):
+                process.terminate()
+            pool.shutdown(cancel_futures=True)
         raise
     pool.shutdown()
     return results

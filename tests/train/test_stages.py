@@ -299,3 +299,69 @@ def test_changed_model_code_is_refused(untrained):
     with pytest.raises(ExperimentError, match="code version"):
         _run(exp, "maps")
     assert exp.stages["maps"] == "not_run"
+
+
+_INTERRUPT_A_QUERY = """
+import os
+import signal
+import sys
+import threading
+from pathlib import Path
+
+from esa.modules.shot_dna.module import ShotDna
+from esa.settings import Settings
+from esa.train.experiment import load
+from esa.train.stages import run_stage
+
+
+def slow_query(self, ctx):
+    threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGINT)).start()
+    ctx._con.execute("select count(*) from range(20000000000) t where range % 7 = 3").fetchall()
+
+
+ShotDna.prepare = slow_query
+settings = Settings(lake_dir=Path(sys.argv[1]), first_season=2023)
+try:
+    state = run_stage(load(settings, "base"), "maps", workers=1, on_event=lambda event: None)
+except KeyboardInterrupt:
+    state = "interrupt"
+print(state, load(settings, "base").stages["maps"])
+"""
+
+
+def test_ctrl_c_during_a_query_stops_the_stage(untrained):
+    settings, _ = untrained
+    command = [sys.executable, "-c", _INTERRUPT_A_QUERY, str(settings.lake_dir)]
+    result = subprocess.run(command, check=False, capture_output=True, text=True, timeout=120)
+    assert result.stdout.strip() == "interrupt stopped", result.stderr
+
+
+def test_each_stage_saves_uncommitted_code(untrained, monkeypatch, tmp_path):
+    _, exp = untrained
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "a.py").write_text("x = 1\n")
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "commit.gpgsign=false", "commit", "-qm", "1"],
+    ):
+        subprocess.run([*git, *args], check=True, capture_output=True)
+    (repo / "src" / "a.py").write_text("x = 2\n")
+    monkeypatch.setattr("esa.train.experiment.REPO_ROOT", repo)
+    assert _run(exp, "maps") == "done"
+    header = _events(exp)[0]
+    assert header["code_changes"] and "+x = 2" in (exp.path / header["code_changes"]).read_text()
+
+
+def test_a_query_that_duckdb_interrupted_counts_as_a_stop(untrained, monkeypatch):
+    settings, exp = untrained
+
+    def interrupted(self, ctx):
+        raise RuntimeError("Query interrupted")  # what DuckDB raises on Ctrl-C
+
+    monkeypatch.setattr(ShotDna, "prepare", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _run(exp, "maps")
+    assert load(settings, "base").stages["maps"] == "stopped"
