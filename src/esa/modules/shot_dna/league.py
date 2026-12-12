@@ -8,6 +8,7 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import brier_score_loss, log_loss
 from sklearn.model_selection import GroupKFold
 
+from esa import progress
 from esa.modules.shot_dna.config import ShotDnaError
 
 Predictor = Callable[[pd.DataFrame], np.ndarray]
@@ -90,17 +91,29 @@ def fit_zone_baseline(train: pd.DataFrame) -> Predictor:
 
 
 def oof_predict(
-    shots: pd.DataFrame, *, folds: int, fit: Callable[[pd.DataFrame], Predictor]
+    shots: pd.DataFrame,
+    *,
+    folds: int,
+    fit: Callable[[pd.DataFrame], Predictor],
+    step: str | None = "league",
 ) -> np.ndarray:
-    """Give each shot a probability from a fit that saw no shot of its game."""
+    """Give each shot a probability from a fit that saw no shot of its game.
+
+    Each fold sends one progress event for `step`. None sends nothing.
+    """
     groups = shots["game_id"].to_numpy()
     games = len(np.unique(groups))
     if games < 2:
         raise ShotDnaError("the league model needs at least 2 games")
 
     p = np.empty(len(shots))
-    for train, test in GroupKFold(n_splits=min(folds, games)).split(shots, groups=groups):
+    splits = min(folds, games)
+    for done, (train, test) in enumerate(
+        GroupKFold(n_splits=splits).split(shots, groups=groups), start=1
+    ):
         p[test] = fit(shots.iloc[train])(shots.iloc[test])
+        if step is not None:
+            progress.emit(progress.Event("progress", step, done=done, total=splits))
     return p
 
 
