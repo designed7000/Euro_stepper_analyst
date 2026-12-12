@@ -38,7 +38,9 @@ from esa.modules.shot_dna.league import (
     oof_predict,
 )
 from esa.modules.shot_dna.making import (
+    Posterior,
     aggregate,
+    broken_limits,
     check_diagnostics,
     coverage,
     fit_effects,
@@ -442,7 +444,7 @@ class ShotDna:
         post = fit_effects(rows, n_bases=stored.k, config=cfg, parallel=parallel)
         progress.metric("player_model", "max_rhat", post.max_rhat)
         progress.metric("player_model", "divergences", post.divergences)
-        check_diagnostics(post, cfg)
+        flags = self._judge(post)
         making = summarize(rows, post).assign(season=season)
         diagnostics = _metrics(
             ("max_rhat", "all", post.max_rhat),
@@ -463,10 +465,26 @@ class ShotDna:
         by_key = held_out.set_index(["metric", "subgroup"])["value"]
         progress.metric("coverage", "coverage_90", by_key["coverage_90", "player_total"])
         progress.emit(progress.Event("end", "coverage"))
-        return making, [
+        checks = [
             _validation("season", season, "mcmc", diagnostics),
             _validation("season", season, "coverage", held_out),
         ]
+        if flags:
+            rows = _metrics(*((name, "all", 1.0) for name in flags))
+            checks.append(_validation("season", season, "flag", rows))
+        return making, checks
+
+    def _judge(self, post: Posterior) -> list[str]:
+        """Strict: raise for a broken limit. Else warn, and return the names to flag."""
+        if self.strict:
+            broken = check_diagnostics(post, self.config)
+            if broken:
+                raise ShotDnaError(broken[0])
+            return []
+        limits = broken_limits(post, self.config)
+        for name, message in limits:
+            progress.emit(progress.Event("warning", "player_model", name=name, text=message))
+        return [name for name, _ in limits]
 
     def _split_half(self, ctx: Context, shots: pd.DataFrame, season: str, stored: _Stored):
         with progress.step("split_half"):
