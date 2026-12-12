@@ -100,10 +100,14 @@ class Screen:
         self._state = "running"
         self._lines = {key: _Line(key) for key in steps}
         self._warnings: list[str] = []
+        self._notes: dict[str, None] = {}  # in order, each one time
         self._lock = threading.RLock()  # rich draws from its own thread
 
     def handle(self, event: Event) -> None:
         with self._lock:
+            if event.kind == "metric" and event.name == "note":
+                self._notes[f"Note: {event.text}"] = None
+                return
             if event.kind == "warning":
                 where = f"{event.season}: " if event.season else ""
                 self._warnings.append(where + (event.text or event.name or event.step))
@@ -202,7 +206,8 @@ class Screen:
                     table.add_row("", "", "", Text(point, style="dim"))
             warnings = [Text(f"Warnings: {len(self._warnings) or 'none'}")]
             warnings += [Text(f"  {w}", style="yellow") for w in self._warnings]
-            return Group(header, table, *warnings, Text(_FOOTER, style="dim"))
+            notes = [Text(n, style="dim") for n in self._notes]
+            return Group(header, table, *warnings, *notes, Text(_FOOTER, style="dim"))
 
     def summary(self) -> str:
         """The key numbers, each warning and the final state, as plain text."""
@@ -215,6 +220,7 @@ class Screen:
                 out += [f"    {point}" for point in line.point_lines()]
             out.append(f"Warnings: {len(self._warnings) or 'none'}")
             out += [f"  {w}" for w in self._warnings]
+            out += self._notes
             return "\n".join(out)
 
 

@@ -3,6 +3,11 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import Future
+
+import pytest
+
+from esa import parallel
 
 _NAP = """
 import os
@@ -57,3 +62,26 @@ def test_workers_exit_when_the_parent_is_killed(tmp_path):
         for pid in workers:
             if _alive(pid):
                 os.kill(pid, signal.SIGKILL)
+
+
+class _PoolWithoutProcesses:
+    """A pool of a CPython that has no `_processes`."""
+
+    def __init__(self, **kwargs):
+        self.shutdowns = []
+        _PoolWithoutProcesses.last = self
+
+    def submit(self, function, *args):
+        future = Future()
+        future.set_exception(RuntimeError("boom"))
+        return future
+
+    def shutdown(self, wait=True, *, cancel_futures=False):
+        self.shutdowns.append((wait, cancel_futures))
+
+
+def test_an_error_stops_a_pool_that_hides_its_processes(monkeypatch):
+    monkeypatch.setattr(parallel, "ProcessPoolExecutor", _PoolWithoutProcesses)
+    with pytest.raises(RuntimeError, match="boom"):
+        parallel.in_workers(print, [(1,), (2,)], workers=2)
+    assert _PoolWithoutProcesses.last.shutdowns == [(False, True)]  # it does not wait

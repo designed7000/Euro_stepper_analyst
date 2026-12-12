@@ -1,8 +1,10 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
 from datetime import date
+from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -194,3 +196,62 @@ def test_runs_promote_command(lake):
     refused = CliRunner().invoke(app, ["runs", "promote", "nope"])
     assert refused.exit_code == 1 and "no experiment" in refused.output
     assert ShotDnaConfig().ks != (2, 3)  # the check above reads a custom value
+
+
+def _promoted_version(settings):
+    rows = _query(
+        settings.duckdb_path,
+        "select version from ops.module_run where step = 'prepare' order by id desc limit 1",
+    )
+    return rows[0][0]
+
+
+def test_a_config_that_cannot_be_written_keeps_the_old_tables(lake, monkeypatch):
+    promote(lake, "first")
+    target = lake.lake_dir / "promoted_config.json"
+    config = target.read_text()
+    real = os.replace
+
+    def fail_for_the_config(source, destination):
+        if destination == target:
+            raise OSError("read-only")
+        real(source, destination)
+
+    monkeypatch.setattr("esa.train.promote.os.replace", fail_for_the_config)
+    with pytest.raises(OSError, match="read-only"):
+        promote(lake, "prior")
+    assert target.read_text() == config
+    assert _promoted_version(lake) == load(lake, "first").module_version
+
+
+@pytest.mark.parametrize("earlier", [True, False])
+def test_a_failed_commit_puts_the_old_config_back(lake, monkeypatch, earlier):
+    if earlier:
+        promote(lake, "first")
+    target = lake.lake_dir / "promoted_config.json"
+    config = target.read_text() if earlier else None
+
+    class FailsToCommit:
+        def __init__(self, path):
+            self._con = duckdb.connect(path)
+
+        def execute(self, sql, *args):
+            if sql == "commit":
+                raise RuntimeError("disk full")
+            return self._con.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._con, name)
+
+    fake = SimpleNamespace(
+        connect=FailsToCommit, Error=duckdb.Error, IOException=duckdb.IOException
+    )
+    monkeypatch.setattr("esa.train.promote.duckdb", fake)
+    with pytest.raises(RuntimeError, match="disk full"):
+        promote(lake, "prior")
+    assert (target.read_text() if target.exists() else None) == config
+    assert sorted(p.name for p in lake.lake_dir.glob("promoted*")) == (
+        ["promoted_config.json"] if earlier else []
+    )
+    if earlier:
+        assert _promoted_version(lake) == load(lake, "first").module_version

@@ -20,6 +20,7 @@ from esa.modules.shot_dna.making import (
     fit_effects,
     summarize,
 )
+from esa.progress import listening
 
 CONFIG = ShotDnaConfig(mcmc_warmup=300, mcmc_samples=300, mcmc_chains=2)
 BASE_LOGIT = {1: 0.3, 2: -0.5, 3: -0.6}
@@ -585,3 +586,16 @@ def test_set_cpu_devices_after_jax_is_refused():
     assert "jax" in sys.modules
     with pytest.raises(RuntimeError, match="before jax is imported"):
         set_cpu_devices(4)
+
+
+def test_the_sequential_note_is_an_event_when_someone_listens(capsys):
+    chains = jax.local_device_count() + 1
+    config = ShotDnaConfig(mcmc_warmup=50, mcmc_samples=50, mcmc_chains=chains)
+    rows = aggregate(_shots([(1, 60, 0.0, (1, 2))]), bin_width=config.logit_bin_width)
+    events = []
+    with listening(events.append):
+        fit_effects(rows, n_bases=2, config=config, parallel=True)
+    assert capsys.readouterr().err == ""  # the live screen owns the terminal
+    [note] = events
+    assert (note.kind, note.name) == ("metric", "note")  # not a warning: that flags the stage
+    assert "one after the other" in note.text

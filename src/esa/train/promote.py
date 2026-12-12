@@ -77,6 +77,16 @@ def _copy(con: duckdb.DuckDBPyConnection, exp: Experiment, now: Callable[[], dat
         log.end("ok", f"promoted from {exp.name}")
 
 
+def _put_back(target: Path, previous: bytes | None) -> None:
+    """Restore the config file as it was before the promote."""
+    if previous is None:
+        target.unlink(missing_ok=True)
+        return
+    temporary = target.with_suffix(".json.tmp")
+    temporary.write_bytes(previous)
+    os.replace(temporary, target)
+
+
 def promote(settings: Settings, name: str, *, now: Callable[[], datetime] = utc_now) -> None:
     """Copy an approved experiment into the warehouse in one transaction."""
     exp = load(settings, name)
@@ -98,10 +108,17 @@ def promote(settings: Settings, name: str, *, now: Callable[[], datetime] = utc_
         except duckdb.Error as exc:
             raise _busy(exc, "experiment") from exc
         temporary.write_text(json.dumps(asdict(exp.config), indent=2) + "\n")
+        previous = target.read_bytes() if target.exists() else None
         con.execute("begin transaction")
         _copy(con, exp, now)
-        con.execute("commit")
+        # The config goes first, while the tables can still roll back. If it were written
+        # after the commit and failed, `esa daily` would drop the promoted tables.
         os.replace(temporary, target)
+        try:
+            con.execute("commit")
+        except BaseException:  # also Ctrl-C
+            _put_back(target, previous)
+            raise
     finally:
         con.close()  # an open transaction rolls back
         temporary.unlink(missing_ok=True)
