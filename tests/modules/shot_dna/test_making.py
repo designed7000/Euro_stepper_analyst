@@ -1,8 +1,15 @@
+import os
+import subprocess
+import sys
+import warnings
+
+import jax
 import numpy as np
 import pandas as pd
 import pytest
 from scipy.special import expit, logit
 
+from esa.devices import set_cpu_devices
 from esa.modules.shot_dna.config import ShotDnaConfig, ShotDnaError
 from esa.modules.shot_dna.making import (
     Posterior,
@@ -13,7 +20,6 @@ from esa.modules.shot_dna.making import (
     fit_effects,
     summarize,
 )
-from esa.progress import listening
 
 CONFIG = ShotDnaConfig(mcmc_warmup=300, mcmc_samples=300, mcmc_chains=2)
 BASE_LOGIT = {1: 0.3, 2: -0.5, 3: -0.6}
@@ -487,34 +493,89 @@ def test_basis_out_of_range_is_rejected(basis_k):
         fit_effects(rows, n_bases=2, config=ShotDnaConfig())
 
 
-CHAINS = ShotDnaConfig(mcmc_warmup=100, mcmc_samples=100, mcmc_chains=4)
+_PARALLEL_SCRIPT = """
+from esa.devices import set_cpu_devices
+
+set_cpu_devices(4)
+
+import jax
+import numpy as np
+import pandas as pd
+from numpyro.diagnostics import effective_sample_size
+
+from esa.modules.shot_dna.config import ShotDnaConfig
+from esa.modules.shot_dna.making import fit_effects
+
+assert jax.local_device_count() == 4
+rng = np.random.default_rng(0)
+rows = pd.DataFrame(
+    {
+        "player_id": np.repeat(np.arange(8), 3),
+        "basis_k": np.tile([1, 2, 3], 8),
+        "shot_value": 2,
+        "offset": rng.normal(0, 0.3, 24),
+        "attempts": 40,
+        "makes": rng.binomial(40, 0.5, 24),
+    }
+)
+config = ShotDnaConfig(mcmc_warmup=500, mcmc_samples=500, mcmc_chains=4)
+serial = fit_effects(rows, n_bases=3, config=config)
+first = fit_effects(rows, n_bases=3, config=config, parallel=True)
+second = fit_effects(rows, n_bases=3, config=config, parallel=True)
+
+# the same seed gives the same draws, run after run
+assert np.array_equal(first.mu, second.mu)
+assert np.array_equal(first.alpha, second.alpha)
+assert np.array_equal(first.effect, second.effect)
 
 
-def _chain_rows():
-    spec = [(i, 120, 0.1 * i - 0.4, (1, 2, 3)) for i in range(1, 9)]
-    return aggregate(_shots(spec), bin_width=CHAINS.logit_bin_width)
+def mean_and_error(draws):
+    by_chain = draws.reshape(4, 500, *draws.shape[1:])
+    return draws.mean(axis=0), draws.std(axis=0) / np.sqrt(effective_sample_size(by_chain))
 
 
-def test_parallel_chains_equal_sequential():
-    rows = _chain_rows()
-    serial = fit_effects(rows, n_bases=3, config=CHAINS)
-    events = []
-    with listening(events.append):
-        parallel = fit_effects(rows, n_bases=3, config=CHAINS, workers=4)
-    assert np.array_equal(parallel.player_ids, serial.player_ids)
+for name in ("mu", "effect"):
+    mean_s, error_s = mean_and_error(getattr(serial, name))
+    mean_p, error_p = mean_and_error(getattr(first, name))
+    z = np.abs(mean_p - mean_s) / np.sqrt(error_s**2 + error_p**2)
+    assert z.max() < 5, (name, z.max())
+assert serial.divergences == 0 and first.divergences == 0
+print("ok")
+"""
+
+
+def test_parallel_chains_repeat_and_agree_with_sequential():
+    # A subprocess: the number of JAX devices is fixed when jax is first imported.
+    command = [sys.executable, "-c", _PARALLEL_SCRIPT]
+    result = subprocess.run(command, check=False, capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+    assert "one after the other" not in result.stderr
+
+
+def test_parallel_with_too_few_devices_runs_sequentially_and_says_so(capsys):
+    # one chain more than there are devices, so the fallback is certain
+    chains = jax.local_device_count() + 1
+    config = ShotDnaConfig(mcmc_warmup=50, mcmc_samples=50, mcmc_chains=chains)
+    rows = aggregate(_shots([(1, 60, 0.0, (1, 2))]), bin_width=config.logit_bin_width)
+    serial = fit_effects(rows, n_bases=2, config=config)
+    assert capsys.readouterr().err == ""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)  # numpyro warns if it must fall back itself
+        parallel = fit_effects(rows, n_bases=2, config=config, parallel=True)
+    notice = capsys.readouterr().err.strip().splitlines()
+    assert len(notice) == 1 and "one after the other" in notice[0]
     assert np.array_equal(parallel.mu, serial.mu)
-    assert np.array_equal(parallel.alpha, serial.alpha)
-    assert np.array_equal(parallel.effect, serial.effect)
-    assert parallel.divergences == serial.divergences
-    assert (parallel.max_rhat, parallel.min_ess) == (serial.max_rhat, serial.min_ess)
-    assert [(e.kind, e.step, e.done, e.total) for e in events] == [
-        ("progress", "player_model", done, 4) for done in (1, 2, 3, 4)
-    ]
 
 
-def test_more_workers_than_chains_is_fine():
-    config = ShotDnaConfig(mcmc_warmup=50, mcmc_samples=50, mcmc_chains=2)
-    rows = _chain_rows()
-    serial = fit_effects(rows, n_bases=3, config=config)
-    parallel = fit_effects(rows, n_bases=3, config=config, workers=16)
-    assert np.array_equal(parallel.mu, serial.mu)
+def test_set_cpu_devices_replaces_only_its_own_xla_flag(monkeypatch):
+    monkeypatch.delitem(sys.modules, "jax", raising=False)
+    monkeypatch.setenv("XLA_FLAGS", "--a=1 --xla_force_host_platform_device_count=2")
+    set_cpu_devices(4)
+    assert os.environ["XLA_FLAGS"] == "--a=1 --xla_force_host_platform_device_count=4"
+
+
+def test_set_cpu_devices_after_jax_is_refused():
+    assert "jax" in sys.modules
+    with pytest.raises(RuntimeError, match="before jax is imported"):
+        set_cpu_devices(4)

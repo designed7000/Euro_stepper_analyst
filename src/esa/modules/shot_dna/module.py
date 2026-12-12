@@ -438,7 +438,8 @@ class ShotDna:
 
         progress.emit(progress.Event("start", "player_model"))
         rows = aggregate(half, bin_width=cfg.logit_bin_width)
-        post = fit_effects(rows, n_bases=stored.k, config=cfg, workers=self.workers)
+        parallel = self.workers > 1
+        post = fit_effects(rows, n_bases=stored.k, config=cfg, parallel=parallel)
         progress.metric("player_model", "max_rhat", post.max_rhat)
         progress.metric("player_model", "divergences", post.divergences)
         check_diagnostics(post, cfg)
@@ -456,8 +457,7 @@ class ShotDna:
             aggregate(half_a, bin_width=cfg.logit_bin_width),
             n_bases=stored.k,
             config=cfg,
-            workers=self.workers,
-            step="coverage",
+            parallel=parallel,
         )
         held_out = coverage(post_a, aggregate(half_b, bin_width=cfg.logit_bin_width), seed=cfg.seed)
         by_key = held_out.set_index(["metric", "subgroup"])["value"]

@@ -393,8 +393,8 @@ def test_season_run_emits_league_folds_and_player_model(rolled_back):
     assert {e.season for e in events} == {"2024-25"}
 
 
-@pytest.mark.parametrize("workers", [1, 4])
-def test_workers_reach_the_player_model(full_run, monkeypatch, workers):
+@pytest.mark.parametrize(("workers", "parallel"), [(1, False), (4, True)])
+def test_workers_choose_parallel_chains(full_run, monkeypatch, workers, parallel):
     con, stored_module, *_ = full_run
     module = ShotDna(CONFIG, workers=workers)
     ctx = Context(
@@ -410,11 +410,11 @@ def test_workers_reach_the_player_model(full_run, monkeypatch, workers):
     class Stop(Exception):
         pass
 
-    def spy(rows, *, n_bases, config, workers=1, step="player_model"):
-        seen.append(workers)
+    def spy(rows, *, n_bases, config, parallel=False):
+        seen.append(parallel)
         raise Stop
 
     monkeypatch.setattr("esa.modules.shot_dna.module.fit_effects", spy)
     with pytest.raises(Stop):
         module._making(shots, "2025-26", stored)
-    assert seen == [workers]
+    assert seen == [parallel]
