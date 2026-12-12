@@ -1,7 +1,8 @@
 """Shot diet: fixed NMF basis maps of the court, and the weights of each player on them."""
 
+import itertools
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -86,7 +87,12 @@ def fit_bases(
     fits = in_workers(
         _fit_seed, [(X, k, base_seed + s, max_iter) for s in range(seeds)], workers=workers
     )
-    best = min(range(seeds), key=lambda s: fits[s][1])
+    return _best_of(fits)
+
+
+def _best_of(fits: list[tuple[np.ndarray, float]]) -> tuple[np.ndarray, list[np.ndarray]]:
+    """The bases with the smallest error, and the bases of each seed."""
+    best = min(range(len(fits)), key=lambda s: fits[s][1])
     return fits[best][0], [H for H, _ in fits]
 
 
@@ -174,49 +180,76 @@ class Selection:
     grid: pd.DataFrame
 
 
-def _report_point(row: dict, *, done: int, total: int) -> None:
+def _report_point(row: dict) -> None:
     point = f"k={row['k']} sigma={row['sigma_ft']}"
-    progress.emit(progress.Event("progress", "maps.select", done=done, total=total, text=point))
     for name in ("heldout_ll", "stability"):
         progress.metric("maps.select", name, row[name], text=point)
 
 
-def _grid_point(
-    X_a: np.ndarray, X_held: np.ndarray, counts_held: np.ndarray, k: int, config: ShotDnaConfig
-) -> tuple[float, float]:
-    """Held-out log-likelihood and stability of one (k, smoothing) pair."""
-    H, Hs = fit_bases(
-        X_a, k, seeds=config.nmf_seeds, max_iter=config.nmf_max_iter, base_seed=config.seed
-    )
-    return heldout_loglik(H, X_held, counts_held, max_iter=config.nmf_max_iter), stability(Hs)
+def _score_smoothing(
+    X_a: np.ndarray,
+    X_held: np.ndarray,
+    counts_held: np.ndarray,
+    sigma: float,
+    config: ShotDnaConfig,
+    *,
+    workers: int,
+    on_fit: Callable[[str], None],
+) -> list[dict]:
+    """Score each k of one smoothing. A point is scored when all its seeds are in."""
+    seeds = config.nmf_seeds
+    rows = [{"k": k, "sigma_ft": sigma} for k in config.ks]
+    fits: list[list] = [[None] * seeds for _ in rows]
+
+    def finished(position: int, result: tuple) -> None:
+        i, seed = divmod(position, seeds)
+        fits[i][seed] = result
+        point = f"k={rows[i]['k']} sigma={sigma}"
+        on_fit(point)
+        if all(f is not None for f in fits[i]):
+            H, Hs = _best_of(fits[i])
+            rows[i]["heldout_ll"] = heldout_loglik(
+                H, X_held, counts_held, max_iter=config.nmf_max_iter
+            )
+            rows[i]["stability"] = stability(Hs)
+            for name in ("heldout_ll", "stability"):
+                progress.metric("maps.select", name, rows[i][name], text=point)
+
+    tasks = [
+        (X_a, k, config.seed + seed, config.nmf_max_iter)
+        for k in config.ks
+        for seed in range(seeds)
+    ]
+    in_workers(_fit_seed, tasks, workers=workers, on_done=finished)
+    return rows
 
 
 def select_config(shots: pd.DataFrame, config: ShotDnaConfig, *, workers: int = 1) -> Selection:
-    """Select K and the smoothing width by held-out log-likelihood and stability."""
+    """Select K and the smoothing width by held-out log-likelihood and stability.
+
+    Each (smoothing, k, seed) fit is one task, and sends one progress event.
+    """
     fit = qualified_half_court(shots, config)
     if fit.empty:
         raise ShotDnaError("no qualified player-season to fit the bases")
     half_a, half_b = split_by_game(fit)
     index_b, counts_b = _cell_counts(half_b, cell_ft=config.cell_ft, by=PLAYER_SEASON)
 
-    points, tasks = [], []
-    for sigma in config.sigmas_ft:
+    total = len(config.sigmas_ft) * len(config.ks) * config.nmf_seeds
+    done = itertools.count(1)
+
+    def on_fit(point: str) -> None:
+        event = progress.Event("progress", "maps.select", done=next(done), total=total, text=point)
+        progress.emit(event)
+
+    rows: list[dict] = []
+    for sigma in config.sigmas_ft:  # one smoothing at a time: its maps are large
         index_a, X_a = densities(half_a, cell_ft=config.cell_ft, sigma_ft=sigma)
         row_a, row_b = _common_rows(index_a, index_b)
-        X_held, counts_held = X_a[row_a], counts_b[row_b]
-        for k in config.ks:
-            points.append({"k": k, "sigma_ft": sigma})
-            tasks.append((X_a, X_held, counts_held, k, config))
-
-    done = []
-
-    def finished(position: int, scores: tuple[float, float]) -> None:
-        points[position]["heldout_ll"], points[position]["stability"] = scores
-        done.append(position)
-        _report_point(points[position], done=len(done), total=len(points))
-
-    in_workers(_grid_point, tasks, workers=workers, on_done=finished)
-    grid = pd.DataFrame(points, columns=["k", "sigma_ft", "heldout_ll", "stability"])
+        rows += _score_smoothing(
+            X_a, X_a[row_a], counts_b[row_b], sigma, config, workers=workers, on_fit=on_fit
+        )
+    grid = pd.DataFrame(rows, columns=["k", "sigma_ft", "heldout_ll", "stability"])
 
     stable = grid[grid["stability"] >= config.stability_min]
     if stable.empty:
