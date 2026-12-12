@@ -1,3 +1,5 @@
+import multiprocessing
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -18,6 +20,7 @@ from esa.modules.shot_dna.diet import (
     stability,
     weights,
 )
+from esa.progress import listening
 
 NAMES = list(REGIONS)
 
@@ -223,3 +226,44 @@ def test_split_half_with_no_qualified_player_has_no_error(fitted):
     rows = result.set_index(["metric", "subgroup"])["value"]
     assert rows["n_players", "all"] == 0
     assert np.isnan(rows["r_spearman_brown", "mean"])
+
+
+GRID = ShotDnaConfig(sigmas_ft=(1.5, 3.0), ks=(2, 3), nmf_seeds=2, min_shots=100)
+
+
+@pytest.fixture(scope="module")
+def grid_shots():
+    return make_shots(_players(n=12, shots=300))
+
+
+def test_select_config_parallel_equals_serial(grid_shots):
+    serial = select_config(grid_shots, GRID, workers=1)
+    parallel = select_config(grid_shots, GRID, workers=3)
+    assert (parallel.k, parallel.sigma_ft) == (serial.k, serial.sigma_ft)
+    pd.testing.assert_frame_equal(parallel.grid, serial.grid, check_exact=True)
+
+
+def test_fit_bases_parallel_equals_serial(fitted):
+    *_, X, _, _ = fitted
+    H, Hs = fit_bases(X, 3, seeds=3, max_iter=100, base_seed=0, workers=1)
+    H_parallel, Hs_parallel = fit_bases(X, 3, seeds=3, max_iter=100, base_seed=0, workers=3)
+    assert np.array_equal(H_parallel, H)
+    assert len(Hs_parallel) == len(Hs)
+    assert all(np.array_equal(a, b) for a, b in zip(Hs_parallel, Hs, strict=True))
+
+
+def test_more_workers_than_fits_is_fine_in_parallel(fitted):
+    *_, X, _, _ = fitted
+    H, _ = fit_bases(X, 2, seeds=2, max_iter=50, base_seed=0)
+    H_parallel, _ = fit_bases(X, 2, seeds=2, max_iter=50, base_seed=0, workers=16)
+    assert np.array_equal(H_parallel, H)
+
+
+def test_ctrl_c_in_a_parallel_select_stops_the_workers(grid_shots):
+    def stop(event):
+        if event.kind == "progress":
+            raise KeyboardInterrupt
+
+    with listening(stop), pytest.raises(KeyboardInterrupt):
+        select_config(grid_shots, GRID, workers=2)
+    assert multiprocessing.active_children() == []
