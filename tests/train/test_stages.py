@@ -152,7 +152,9 @@ def test_stop_during_all_keeps_finished_seasons_and_resumes(trained):
     assert _seasons_of(exp, "player_making") == ["2023-24", "2024-25"]
 
     before = len(_season_runs(exp))
-    assert _run(exp, "all") == "done"
+    seen = []
+    assert _run(exp, "all", on_event=seen.append) == "done"
+    assert [e.season for e in seen if e.text == "saved earlier"] == ["2023-24"]
     assert _season_runs(exp)[before:] == [("2025-26", "ok")]
     assert _query(exp, "select count(*) from ops.module_run where step = 'finalize'") == [(1,)]
 

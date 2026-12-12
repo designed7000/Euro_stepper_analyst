@@ -150,3 +150,10 @@ def test_live_screen_gives_a_screen():
         screen.handle(Event("start", "league"))
         screen.finish("done")
     assert "done" in screen.summary()
+
+
+def test_a_season_saved_earlier_shows_as_done():
+    screen = Screen("all", ["2023-24", "finalize"], clock=Clock())
+    screen.handle(Event("end", "season", season="2023-24", text="saved earlier"))
+    line = _line(_text(screen), "2023-24")
+    assert "✓" in line and "saved earlier" in line

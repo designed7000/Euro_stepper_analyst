@@ -15,11 +15,14 @@ from esa.modules.contract import Module
 from esa.modules.runner import StepResult, run_modules
 from esa.seasons import season_label, season_start_year
 from esa.settings import Settings
+from esa.train.cli import runs_app, train_app
 from esa.warehouse import run_log
 from esa.warehouse.build import build_warehouse
 from esa.warehouse.db import connect
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
+app.add_typer(train_app, name="train")
+app.add_typer(runs_app, name="runs")
 
 
 @app.callback()

@@ -215,6 +215,20 @@ def _build(exp: Experiment, source_db: Path, *, reuse_maps: bool) -> None:
         con.close()
 
 
+def _check_season(season: str, seasons: Sequence[str]) -> None:
+    if season not in seasons:
+        raise ExperimentError(f"test season {season} is not one of {', '.join(seasons)}")
+
+
+def set_test_season(exp: Experiment, season: str) -> None:
+    """Choose the season of stage `season`, before that stage has results."""
+    _check_season(season, published_seasons(exp.first_season, exp.as_of))
+    if exp.stages["season"] not in _CAN_RUN:
+        raise ExperimentError(f"the season stage is {exp.stages['season']}; its season is fixed")
+    exp.test_season = season
+    save(exp)
+
+
 def create(
     settings: Settings,
     name: str,
@@ -239,9 +253,7 @@ def create(
     config = replace(base, **overrides)
     as_of = source.as_of if source else today
     first_season = source.first_season if source else settings.first_season
-    seasons = published_seasons(first_season, as_of)
-    if test_season not in seasons:
-        raise ExperimentError(f"test season {test_season} is not one of {', '.join(seasons)}")
+    _check_season(test_season, published_seasons(first_season, as_of))
     source_db = source.db_path if source else settings.duckdb_path
     if not source_db.exists():
         raise ExperimentError(f"no file {source_db}; run `esa load` and `esa build` first")

@@ -54,6 +54,7 @@ class _Line:
         self.started: float | None = None
         self.seconds: float | None = None
         self.now: str | None = None  # the part of a season that runs now
+        self.note: str | None = None
         self.values: dict[str, float] = {}
         self.points: dict[str, dict[str, float]] = {}  # one for each scored map option
         self.chosen: str | None = None
@@ -136,11 +137,11 @@ class Screen:
             line.done, line.total = event.done, event.total
         elif event.kind == "end":
             line.state = "done"
-            line.seconds = (
-                event.value
-                if event.value is not None
-                else self._clock() - (line.started or self._clock())
-            )
+            line.note = event.text
+            if event.value is not None:
+                line.seconds = event.value
+            elif line.started is not None:
+                line.seconds = self._clock() - line.started
         elif event.kind == "warning":
             line.warned = True
         elif event.kind == "metric":
@@ -181,6 +182,8 @@ class Screen:
                 parts.append(f"~{_clock_text(left)} left")
         if line.seconds is not None and line.state == "done":
             parts.append(_clock_text(line.seconds))
+        if line.note:
+            parts.append(line.note)
         return bar, "  ".join(filter(None, [*parts, line.key_numbers()]))
 
     def render(self) -> RenderableType:

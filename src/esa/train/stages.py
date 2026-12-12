@@ -109,7 +109,11 @@ class _Stage:
         manifest = self.module.manifest
         done = done_seasons(self.con, manifest.name, manifest.version)
         for season in self.seasons:
-            if season != self.exp.test_season and season not in done:
+            if season == self.exp.test_season:
+                continue
+            if season in done:
+                emit(Event("end", "season", season=season, text="saved earlier"))
+            else:
                 self.step("season", season, lambda s=season: self.season(s))
         self.step("finalize", None, lambda: self.module.finalize(self.ctx))
 
