@@ -11,6 +11,7 @@ from scipy.optimize import linear_sum_assignment
 from sklearn.decomposition import NMF, non_negative_factorization
 from sklearn.exceptions import ConvergenceWarning
 
+from esa import progress
 from esa.modules.shot_dna.config import ShotDnaConfig, ShotDnaError
 from esa.modules.shot_dna.court import cell_index, grid_shape, in_half_court
 
@@ -166,6 +167,13 @@ class Selection:
     grid: pd.DataFrame
 
 
+def _report_point(row: dict, *, done: int, total: int) -> None:
+    point = f"k={row['k']} sigma={row['sigma_ft']}"
+    progress.emit(progress.Event("progress", "maps.select", done=done, total=total, text=point))
+    for name in ("heldout_ll", "stability"):
+        progress.metric("maps.select", name, row[name], text=point)
+
+
 def select_config(shots: pd.DataFrame, config: ShotDnaConfig) -> Selection:
     """Select K and the smoothing width by held-out log-likelihood and stability."""
     fit = qualified_half_court(shots, config)
@@ -175,6 +183,7 @@ def select_config(shots: pd.DataFrame, config: ShotDnaConfig) -> Selection:
     index_b, counts_b = _cell_counts(half_b, cell_ft=config.cell_ft, by=PLAYER_SEASON)
 
     rows = []
+    total = len(config.sigmas_ft) * len(config.ks)
     for sigma in config.sigmas_ft:
         index_a, X_a = densities(half_a, cell_ft=config.cell_ft, sigma_ft=sigma)
         row_a, row_b = _common_rows(index_a, index_b)
@@ -196,6 +205,7 @@ def select_config(shots: pd.DataFrame, config: ShotDnaConfig) -> Selection:
                     "stability": stability(Hs),
                 }
             )
+            _report_point(rows[-1], done=len(rows), total=total)
     grid = pd.DataFrame(rows)
 
     stable = grid[grid["stability"] >= config.stability_min]

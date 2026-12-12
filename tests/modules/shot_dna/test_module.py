@@ -11,6 +11,7 @@ from esa.modules.runner import published_seasons, run_modules
 from esa.modules.shot_dna.config import ShotDnaConfig, ShotDnaError
 from esa.modules.shot_dna.making import Posterior
 from esa.modules.shot_dna.module import ShotDna, manifest_for
+from esa.progress import listening
 
 CONFIG = ShotDnaConfig(
     sigmas_ft=(1.5,),
@@ -370,3 +371,23 @@ def test_a_fit_that_did_not_converge_is_not_published(full_run, monkeypatch):
     monkeypatch.setattr("esa.modules.shot_dna.module.fit_effects", not_converged)
     with pytest.raises(ShotDnaError, match="r_hat"):
         module._making(shots, "2025-26", stored)
+
+
+def test_season_run_emits_league_folds_and_player_model(rolled_back):
+    con, module = rolled_back
+    ctx = Context(
+        con,
+        module.manifest,
+        published_seasons=published_seasons(2023, TODAY),
+        current_season="2025-26",
+    )
+    events = []
+    with listening(events.append):
+        module.run_season(ctx, "2024-25")
+
+    folds = [e for e in events if e.step == "league" and e.kind == "progress"]
+    assert [(e.done, e.total) for e in folds] == [(i, CONFIG.folds) for i in (1, 2, 3)]
+    assert any(e.kind == "metric" and e.name == "divergences" for e in events)
+    ends = {e.step for e in events if e.kind == "end"}
+    assert ends >= {"league", "player_model", "coverage", "split_half"}
+    assert {e.season for e in events} == {"2024-25"}

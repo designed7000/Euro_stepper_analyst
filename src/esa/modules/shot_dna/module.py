@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from esa import progress
 from esa.modules.context import Context
 from esa.modules.contract import VALIDATION_TABLE, Column, Manifest, OutputTable
 from esa.modules.shot_dna.config import (
@@ -258,7 +259,11 @@ class ShotDna:
         columns = [*_DIET_COLUMNS, "zone_basic", "zone_area"]
         shots = ctx.read(_SHOTS, seasons=seasons, columns=columns)
 
-        selection = select_config(shots, cfg)
+        with progress.step("maps.select"):
+            selection = select_config(shots, cfg)
+        point = f"k={selection.k} sigma={selection.sigma_ft}"
+        progress.metric("maps.select", "chosen_k", selection.k, text=point)
+        progress.emit(progress.Event("start", "maps.fit"))
         checks = []
         for row in selection.grid.itertuples():
             subgroup = f"k={row.k} sigma={row.sigma_ft}"
@@ -343,6 +348,7 @@ class ShotDna:
             scope={},
         )
         ctx.write("validation", validation, scope={"step": "prepare"})
+        progress.emit(progress.Event("end", "maps.fit"))
 
     def _stored(self, ctx: Context) -> _Stored:
         fit = ctx.read("shot_dna.basis_fit").iloc[0]
@@ -391,20 +397,21 @@ class ShotDna:
 
     def _league(self, shots: pd.DataFrame, season: str) -> tuple[pd.DataFrame, list[pd.DataFrame]]:
         cfg = self.config
+        progress.emit(progress.Event("start", "league"))
         p = oof_predict(
             shots,
             folds=cfg.folds,
             fit=lambda train: fit_boosting(train, rare_min=cfg.rare_action_min, seed=cfg.seed),
         )
-        p_base = oof_predict(shots, folds=cfg.folds, fit=fit_zone_baseline)
+        p_base = oof_predict(shots, folds=cfg.folds, fit=fit_zone_baseline, step=None)
         made = shots["made"].to_numpy(dtype=int)
+        scores = league_metrics(made, p, p_base, zone_group(shots["zone_basic"]))
+        overall = scores[scores["subgroup"] == "all"].set_index("metric")["value"]
+        progress.metric("league", "log_loss", overall["log_loss_model"])
+        progress.metric("league", "log_loss_baseline", overall["log_loss_baseline"])
+        progress.emit(progress.Event("end", "league"))
         checks = [
-            _validation(
-                "season",
-                season,
-                "league_model",
-                league_metrics(made, p, p_base, zone_group(shots["zone_basic"])),
-            ),
+            _validation("season", season, "league_model", scores),
             _validation("season", season, "calibration", calibration(made, p)),
         ]
         return shots.assign(p=p), checks
@@ -417,8 +424,11 @@ class ShotDna:
         cells = cell_index(half["loc_x_ft"].to_numpy(), half["loc_y_ft"].to_numpy(), cfg.cell_ft)
         half = half.assign(basis_k=stored.owner[cells])
 
+        progress.emit(progress.Event("start", "player_model"))
         rows = aggregate(half, bin_width=cfg.logit_bin_width)
         post = fit_effects(rows, n_bases=stored.k, config=cfg)
+        progress.metric("player_model", "max_rhat", post.max_rhat)
+        progress.metric("player_model", "divergences", post.divergences)
         check_diagnostics(post, cfg)
         making = summarize(rows, post).assign(season=season)
         diagnostics = _metrics(
@@ -426,27 +436,41 @@ class ShotDna:
             ("min_ess", "all", post.min_ess),
             ("divergences", "all", float(post.divergences)),
         )
+        progress.emit(progress.Event("end", "player_model"))
 
+        progress.emit(progress.Event("start", "coverage"))
         half_a, half_b = split_by_game(half)
         post_a = fit_effects(
             aggregate(half_a, bin_width=cfg.logit_bin_width), n_bases=stored.k, config=cfg
         )
         held_out = coverage(post_a, aggregate(half_b, bin_width=cfg.logit_bin_width), seed=cfg.seed)
+        by_key = held_out.set_index(["metric", "subgroup"])["value"]
+        progress.metric("coverage", "coverage_90", by_key["coverage_90", "player_total"])
+        progress.emit(progress.Event("end", "coverage"))
         return making, [
             _validation("season", season, "mcmc", diagnostics),
             _validation("season", season, "coverage", held_out),
         ]
 
     def _split_half(self, ctx: Context, shots: pd.DataFrame, season: str, stored: _Stored):
-        H = self._split_half_bases(ctx, season, stored)
-        if H is None:
-            metrics = _metrics(("skipped", "no other fit season", 1.0))
-        else:
-            metrics = split_half_reliability(shots, H, sigma_ft=stored.sigma_ft, config=self.config)
+        with progress.step("split_half"):
+            H = self._split_half_bases(ctx, season, stored)
+            if H is None:
+                metrics = _metrics(("skipped", "no other fit season", 1.0))
+            else:
+                metrics = split_half_reliability(
+                    shots, H, sigma_ft=stored.sigma_ft, config=self.config
+                )
+                mean = metrics.loc[metrics["subgroup"] == "mean", "value"]
+                progress.metric("split_half", "r_mean", mean.iloc[0])
         return _validation("season", season, "split_half", metrics)
 
     def run_season(self, ctx: Context, season: str) -> None:
         """Write the results of one season. A failure leaves the last good run."""
+        with progress.tagged(season):
+            self._run_season(ctx, season)
+
+    def _run_season(self, ctx: Context, season: str) -> None:
         cfg = self.config
         scope = {"season": season}
         validation_scope = {"step": "season", "season": season}
@@ -520,6 +544,7 @@ class ShotDna:
     def finalize(self, ctx: Context) -> None:
         """Rank the similar player-seasons and check the making effect from year to year."""
         cfg = self.config
+        progress.emit(progress.Event("start", "similar"))
         seasons = ctx.published_seasons
         player_season = ctx.read("shot_dna.player_season", seasons=seasons)
         dna = ctx.read("shot_dna.player_dna", seasons=seasons)
@@ -552,3 +577,4 @@ class ShotDna:
         checks = self._year_to_year(seasons, player_season, making)
         frame = ctx.empty("validation") if checks is None else checks
         ctx.write("validation", frame, scope={"step": "finalize"})
+        progress.emit(progress.Event("end", "similar"))
