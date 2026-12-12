@@ -1,5 +1,6 @@
 """An experiment: a folder with its own DuckDB file, settings and stage states."""
 
+import hashlib
 import json
 import math
 import os
@@ -112,19 +113,46 @@ def parse_overrides(pairs: Sequence[str]) -> dict[str, object]:
     return result
 
 
+_CODE = ("src", "pyproject.toml", "uv.lock")
+
+
+def _git(*args: str, ok: tuple[int, ...] = (0,)) -> bytes:
+    command = ["git", "-C", str(REPO_ROOT), *args]
+    result = subprocess.run(command, check=False, capture_output=True)
+    if result.returncode not in ok:
+        raise subprocess.CalledProcessError(result.returncode, command, stderr=result.stderr)
+    return result.stdout
+
+
 def git_commit() -> str:
     """The commit of the code, with `-dirty` if the source differs from it."""
-
-    def git(*args: str) -> str:
-        command = ["git", "-C", str(REPO_ROOT), *args]
-        return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
-
     try:
-        commit = git("rev-parse", "HEAD")
-        dirty = git("status", "--porcelain", "--", "src", "pyproject.toml", "uv.lock")
+        commit = _git("rev-parse", "HEAD").decode().strip()
+        dirty = _git("status", "--porcelain", "--", *_CODE)
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
     return f"{commit}-dirty" if dirty else commit
+
+
+def save_code_changes(folder: Path) -> str | None:
+    """Keep the uncommitted code: the commit plus this patch is the code of a run.
+
+    Returns the name of the patch file, or None if there is nothing to keep.
+    """
+    options = ("--binary", "--no-color", "--no-ext-diff")
+    try:
+        patch = _git("diff", *options, "HEAD", "--", *_CODE)
+        new = _git("ls-files", "-z", "--others", "--exclude-standard", "--", *_CODE)
+        for name in filter(None, new.decode().split("\0")):
+            # --no-index exits 1 when the files differ
+            patch += _git("diff", *options, "--no-index", "--", "/dev/null", name, ok=(0, 1))
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if not patch:
+        return None
+    name = f"code-{hashlib.sha256(patch).hexdigest()[:8]}.patch"
+    (folder / name).write_bytes(patch)
+    return name
 
 
 def experiments_dir(settings: Settings) -> Path:
@@ -140,6 +168,13 @@ def _check_name(name: str) -> None:
 
 def _busy(exc: BaseException) -> bool:
     return isinstance(exc, duckdb.IOException) and "lock" in str(exc).lower()
+
+
+def interrupted(exc: BaseException) -> bool:
+    """True for Ctrl-C during a query: DuckDB raises its own error, not KeyboardInterrupt."""
+    if isinstance(exc, duckdb.InterruptException):
+        return True
+    return isinstance(exc, RuntimeError) and str(exc) == "Query interrupted"
 
 
 def _literal(path: Path) -> str:
@@ -287,13 +322,19 @@ def create(
     path.mkdir(parents=True)
     try:
         _build(exp, source_db, reuse_maps=reuse_maps)
+        save_code_changes(path)
         save(exp)
     except BaseException as exc:  # also Ctrl-C: no half-made experiment
         shutil.rmtree(path, ignore_errors=True)
+        if interrupted(exc):
+            raise KeyboardInterrupt from exc
         if _busy(exc):
-            raise ExperimentError(
-                "the warehouse is busy (is esa daily running?); try again"
-            ) from exc
+            what = (
+                f"experiment {from_name} is busy (a stage runs in another window?)"
+                if from_name
+                else "the warehouse is busy (is esa daily running?)"
+            )
+            raise ExperimentError(f"{what}; try again") from exc
         if isinstance(exc, duckdb.Error):
             raise ExperimentError(f"cannot copy the data: {exc}") from exc
         raise
