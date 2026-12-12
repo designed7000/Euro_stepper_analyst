@@ -5,9 +5,10 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from esa.cli import _build, app
+from esa.cli import _build, _run, app, load_modules
 from esa.load.nba import SchemaError
 from esa.load.retry import LoadError
+from esa.modules.runner import StepResult
 from esa.settings import Settings
 from esa.warehouse.db import connect
 
@@ -40,11 +41,70 @@ def test_daily_stops_before_build_when_load_fails(monkeypatch):
     assert result.exit_code == 1 and "timeout" in result.output and built == []
 
 
-def test_daily_runs_load_then_build(monkeypatch):
+def test_daily_runs_load_then_build_then_run(monkeypatch):
     order = []
     monkeypatch.setattr("esa.cli.run_daily_load", lambda s, now: order.append("load"))
     monkeypatch.setattr("esa.cli.build_warehouse", lambda s: order.append("build"))
-    assert CliRunner().invoke(app, ["daily"]).exit_code == 0 and order == ["load", "build"]
+    monkeypatch.setattr("esa.cli._run", lambda s: order.append("run"))
+    result = CliRunner().invoke(app, ["daily"])
+    assert result.exit_code == 0 and order == ["load", "build", "run"]
+
+
+def test_daily_stops_before_run_when_build_fails(monkeypatch):
+    ran = []
+    monkeypatch.setattr("esa.cli.run_daily_load", lambda s, now: None)
+    monkeypatch.setattr("esa.cli.build_warehouse", _raise(RuntimeError("dbt broke")))
+    monkeypatch.setattr("esa.cli._run", lambda s: ran.append(1))
+    result = CliRunner().invoke(app, ["daily"])
+    assert result.exit_code == 1 and "dbt broke" in result.output and ran == []
+
+
+def test_run_records_a_run_log_row(monkeypatch):
+    monkeypatch.setattr("esa.cli.load_modules", list)
+    assert CliRunner().invoke(app, ["run"]).exit_code == 0
+    con = connect(Settings())
+    assert con.sql("select command, status from ops.run_log").fetchall() == [("run", "ok")]
+
+
+def test_failed_run_is_recorded_and_exits_1(monkeypatch):
+    monkeypatch.setattr("esa.cli.load_modules", list)
+    monkeypatch.setattr("esa.cli.run_modules", _raise(RuntimeError("model broke")))
+    result = CliRunner().invoke(app, ["run"])
+    assert result.exit_code == 1 and "model broke" in result.output
+    con = connect(Settings())
+    assert con.sql("select status, message from ops.run_log").fetchall() == [
+        ("failed", "model broke")
+    ]
+
+
+def test_interrupted_run_is_recorded_as_failed(monkeypatch):
+    monkeypatch.setattr("esa.cli.load_modules", list)
+    monkeypatch.setattr("esa.cli.run_modules", _raise(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        _run(Settings())
+    con = connect(Settings())
+    assert con.sql("select status, message from ops.run_log").fetchall() == [
+        ("failed", "KeyboardInterrupt")
+    ]
+
+
+def test_run_prints_one_line_for_each_step(monkeypatch):
+    def fake(con, modules, *, first_season, today, on_step):
+        on_step(StepResult("toy", "season", "2025-26", "ok", 1.25))
+        on_step(StepResult("toy", "finalize", None, "ok", 0.5))
+        return []
+
+    monkeypatch.setattr("esa.cli.load_modules", list)
+    monkeypatch.setattr("esa.cli.run_modules", fake)
+    result = CliRunner().invoke(app, ["run"])
+    assert "toy season 2025-26 ok 1.2s" in result.output
+    assert "toy finalize - ok 0.5s" in result.output
+
+
+def test_load_modules_returns_the_registry():
+    from esa.modules.registry import MODULES
+
+    assert load_modules() is MODULES
 
 
 def test_daily_build_row_has_its_own_start_and_finish_time(monkeypatch):
@@ -52,6 +112,7 @@ def test_daily_build_row_has_its_own_start_and_finish_time(monkeypatch):
     monkeypatch.setattr("esa.cli.utc_now", lambda: next(times))
     monkeypatch.setattr("esa.cli.run_daily_load", lambda s, now: None)
     monkeypatch.setattr("esa.cli.build_warehouse", lambda s: None)
+    monkeypatch.setattr("esa.cli._run", lambda s: None)
     assert CliRunner().invoke(app, ["daily"]).exit_code == 0
     con = connect(Settings())
     # 10:00 is the start of the load, so the build starts at 10:01
