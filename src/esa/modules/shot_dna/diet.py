@@ -147,7 +147,7 @@ def split_by_game(
     return merged.loc[merged["_half"] == 0, columns], merged.loc[merged["_half"] == 1, columns]
 
 
-def _qualified_half_court(shots: pd.DataFrame, config: ShotDnaConfig) -> pd.DataFrame:
+def qualified_half_court(shots: pd.DataFrame, config: ShotDnaConfig) -> pd.DataFrame:
     size = shots.groupby(list(PLAYER_SEASON))["game_id"].transform("size")
     return shots[(size >= config.min_shots) & in_half_court(shots["loc_y_ft"].to_numpy())]
 
@@ -170,7 +170,7 @@ class Selection:
 
 def select_config(shots: pd.DataFrame, config: ShotDnaConfig) -> Selection:
     """Select K and the smoothing width by held-out log-likelihood and stability."""
-    fit = _qualified_half_court(shots, config)
+    fit = qualified_half_court(shots, config)
     if fit.empty:
         raise ShotDnaError("no qualified player-season to fit the bases")
     half_a, half_b = split_by_game(fit)
@@ -240,7 +240,7 @@ def basis_labels(shots_with_basis: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def _pearson(a: np.ndarray, b: np.ndarray) -> float:
+def pearson(a: np.ndarray, b: np.ndarray) -> float:
     if len(a) < 3 or a.std() == 0 or b.std() == 0:
         return float("nan")
     return float(np.corrcoef(a, b)[0, 1])
@@ -258,7 +258,7 @@ def split_half_reliability(
     scores = np.full(n_bases, np.nan)
     n_players = 0
 
-    fit = _qualified_half_court(shots, config)
+    fit = qualified_half_court(shots, config)
     if not fit.empty:
         half_a, half_b = split_by_game(fit)
         index_a, X_a = densities(half_a, cell_ft=config.cell_ft, sigma_ft=sigma_ft)
@@ -269,7 +269,7 @@ def split_half_reliability(
             W_a = weights(X_a[row_a], H, max_iter=config.nmf_max_iter)
             W_b = weights(X_b[row_b], H, max_iter=config.nmf_max_iter)
             scores = np.array(
-                [_spearman_brown(_pearson(W_a[:, k], W_b[:, k])) for k in range(n_bases)]
+                [_spearman_brown(pearson(W_a[:, k], W_b[:, k])) for k in range(n_bases)]
             )
 
     mean = float(np.nanmean(scores)) if np.isfinite(scores).any() else float("nan")
