@@ -1,5 +1,6 @@
 """Player making model: hierarchical Bayesian effects on top of the league make model."""
 
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -99,16 +100,31 @@ def check_diagnostics(post: Posterior, config: ShotDnaConfig) -> None:
         )
 
 
-def fit_effects(rows: pd.DataFrame, *, n_bases: int, config: ShotDnaConfig) -> Posterior:
-    """Fit the player effects with NUTS and return the draws and the diagnostics."""
+def fit_effects(
+    rows: pd.DataFrame, *, n_bases: int, config: ShotDnaConfig, parallel: bool = False
+) -> Posterior:
+    """Fit the player effects with NUTS and return the draws and the diagnostics.
+
+    `parallel` runs the chains side by side if jax has a device for each chain.
+    The same seed then gives the same draws in each parallel run, but not the
+    same draws as one chain after the other: jax compiles another program, its
+    rounding differs, and NUTS makes that difference grow.
+    """
     _check_basis(rows, n_bases)
+    side_by_side = parallel and jax.local_device_count() >= config.mcmc_chains
+    if parallel and not side_by_side:
+        print(
+            f"note: {jax.local_device_count()} jax device(s) for {config.mcmc_chains} chains, "
+            "so the chains run one after the other",
+            file=sys.stderr,
+        )
     player_ids, player_idx = np.unique(rows["player_id"].to_numpy(), return_inverse=True)
     mcmc = MCMC(
         NUTS(model, target_accept_prob=config.target_accept),
         num_warmup=config.mcmc_warmup,
         num_samples=config.mcmc_samples,
         num_chains=config.mcmc_chains,
-        chain_method="sequential",
+        chain_method="parallel" if side_by_side else "sequential",
         progress_bar=False,
     )
     mcmc.run(

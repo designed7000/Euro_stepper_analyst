@@ -14,6 +14,7 @@ from sklearn.exceptions import ConvergenceWarning
 from esa import progress
 from esa.modules.shot_dna.config import ShotDnaConfig, ShotDnaError
 from esa.modules.shot_dna.court import cell_index, grid_shape, in_half_court
+from esa.parallel import in_workers
 
 PLAYER_SEASON = ("season", "player_id")
 
@@ -74,11 +75,17 @@ def _fit_one(X: np.ndarray, k: int, *, seed: int, max_iter: int) -> tuple[np.nda
     return H[order], float(model.reconstruction_err_)
 
 
+def _fit_seed(X: np.ndarray, k: int, seed: int, max_iter: int) -> tuple[np.ndarray, float]:
+    return _fit_one(X, k, seed=seed, max_iter=max_iter)
+
+
 def fit_bases(
-    X: np.ndarray, k: int, *, seeds: int, max_iter: int, base_seed: int
+    X: np.ndarray, k: int, *, seeds: int, max_iter: int, base_seed: int, workers: int = 1
 ) -> tuple[np.ndarray, list[np.ndarray]]:
     """Fit k bases from each seed. Return the best bases and the bases of each seed."""
-    fits = [_fit_one(X, k, seed=base_seed + s, max_iter=max_iter) for s in range(seeds)]
+    fits = in_workers(
+        _fit_seed, [(X, k, base_seed + s, max_iter) for s in range(seeds)], workers=workers
+    )
     best = min(range(seeds), key=lambda s: fits[s][1])
     return fits[best][0], [H for H, _ in fits]
 
@@ -174,7 +181,17 @@ def _report_point(row: dict, *, done: int, total: int) -> None:
         progress.metric("maps.select", name, row[name], text=point)
 
 
-def select_config(shots: pd.DataFrame, config: ShotDnaConfig) -> Selection:
+def _grid_point(
+    X_a: np.ndarray, X_held: np.ndarray, counts_held: np.ndarray, k: int, config: ShotDnaConfig
+) -> tuple[float, float]:
+    """Held-out log-likelihood and stability of one (k, smoothing) pair."""
+    H, Hs = fit_bases(
+        X_a, k, seeds=config.nmf_seeds, max_iter=config.nmf_max_iter, base_seed=config.seed
+    )
+    return heldout_loglik(H, X_held, counts_held, max_iter=config.nmf_max_iter), stability(Hs)
+
+
+def select_config(shots: pd.DataFrame, config: ShotDnaConfig, *, workers: int = 1) -> Selection:
     """Select K and the smoothing width by held-out log-likelihood and stability."""
     fit = qualified_half_court(shots, config)
     if fit.empty:
@@ -182,31 +199,24 @@ def select_config(shots: pd.DataFrame, config: ShotDnaConfig) -> Selection:
     half_a, half_b = split_by_game(fit)
     index_b, counts_b = _cell_counts(half_b, cell_ft=config.cell_ft, by=PLAYER_SEASON)
 
-    rows = []
-    total = len(config.sigmas_ft) * len(config.ks)
+    points, tasks = [], []
     for sigma in config.sigmas_ft:
         index_a, X_a = densities(half_a, cell_ft=config.cell_ft, sigma_ft=sigma)
         row_a, row_b = _common_rows(index_a, index_b)
+        X_held, counts_held = X_a[row_a], counts_b[row_b]
         for k in config.ks:
-            H, Hs = fit_bases(
-                X_a,
-                k,
-                seeds=config.nmf_seeds,
-                max_iter=config.nmf_max_iter,
-                base_seed=config.seed,
-            )
-            rows.append(
-                {
-                    "k": k,
-                    "sigma_ft": sigma,
-                    "heldout_ll": heldout_loglik(
-                        H, X_a[row_a], counts_b[row_b], max_iter=config.nmf_max_iter
-                    ),
-                    "stability": stability(Hs),
-                }
-            )
-            _report_point(rows[-1], done=len(rows), total=total)
-    grid = pd.DataFrame(rows)
+            points.append({"k": k, "sigma_ft": sigma})
+            tasks.append((X_a, X_held, counts_held, k, config))
+
+    done = []
+
+    def finished(position: int, scores: tuple[float, float]) -> None:
+        points[position]["heldout_ll"], points[position]["stability"] = scores
+        done.append(position)
+        _report_point(points[position], done=len(done), total=len(points))
+
+    in_workers(_grid_point, tasks, workers=workers, on_done=finished)
+    grid = pd.DataFrame(points, columns=["k", "sigma_ft", "heldout_ll", "stability"])
 
     stable = grid[grid["stability"] >= config.stability_min]
     if stable.empty:
