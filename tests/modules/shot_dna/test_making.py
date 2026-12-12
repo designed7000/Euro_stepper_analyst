@@ -13,6 +13,7 @@ from esa.modules.shot_dna.making import (
     fit_effects,
     summarize,
 )
+from esa.progress import listening
 
 CONFIG = ShotDnaConfig(mcmc_warmup=300, mcmc_samples=300, mcmc_chains=2)
 BASE_LOGIT = {1: 0.3, 2: -0.5, 3: -0.6}
@@ -484,3 +485,36 @@ def test_basis_out_of_range_is_rejected(basis_k):
         summarize(rows, post)
     with pytest.raises(ShotDnaError, match="basis"):
         fit_effects(rows, n_bases=2, config=ShotDnaConfig())
+
+
+CHAINS = ShotDnaConfig(mcmc_warmup=100, mcmc_samples=100, mcmc_chains=4)
+
+
+def _chain_rows():
+    spec = [(i, 120, 0.1 * i - 0.4, (1, 2, 3)) for i in range(1, 9)]
+    return aggregate(_shots(spec), bin_width=CHAINS.logit_bin_width)
+
+
+def test_parallel_chains_equal_sequential():
+    rows = _chain_rows()
+    serial = fit_effects(rows, n_bases=3, config=CHAINS)
+    events = []
+    with listening(events.append):
+        parallel = fit_effects(rows, n_bases=3, config=CHAINS, workers=4)
+    assert np.array_equal(parallel.player_ids, serial.player_ids)
+    assert np.array_equal(parallel.mu, serial.mu)
+    assert np.array_equal(parallel.alpha, serial.alpha)
+    assert np.array_equal(parallel.effect, serial.effect)
+    assert parallel.divergences == serial.divergences
+    assert (parallel.max_rhat, parallel.min_ess) == (serial.max_rhat, serial.min_ess)
+    assert [(e.kind, e.step, e.done, e.total) for e in events] == [
+        ("progress", "player_model", done, 4) for done in (1, 2, 3, 4)
+    ]
+
+
+def test_more_workers_than_chains_is_fine():
+    config = ShotDnaConfig(mcmc_warmup=50, mcmc_samples=50, mcmc_chains=2)
+    rows = _chain_rows()
+    serial = fit_effects(rows, n_bases=3, config=config)
+    parallel = fit_effects(rows, n_bases=3, config=config, workers=16)
+    assert np.array_equal(parallel.mu, serial.mu)

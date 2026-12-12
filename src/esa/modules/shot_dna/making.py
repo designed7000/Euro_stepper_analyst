@@ -15,7 +15,9 @@ from numpyro.infer import MCMC, NUTS
 from scipy.sparse import csr_matrix
 from scipy.special import expit, logit
 
+from esa import progress
 from esa.modules.shot_dna.config import ShotDnaConfig, ShotDnaError
+from esa.parallel import in_workers
 
 _P_MIN = 1e-4
 _DRAW_CHUNK = 100  # draws × rows can be too large for memory in one array
@@ -99,34 +101,93 @@ def check_diagnostics(post: Posterior, config: ShotDnaConfig) -> None:
         )
 
 
-def fit_effects(rows: pd.DataFrame, *, n_bases: int, config: ShotDnaConfig) -> Posterior:
-    """Fit the player effects with NUTS and return the draws and the diagnostics."""
-    _check_basis(rows, n_bases)
-    player_ids, player_idx = np.unique(rows["player_id"].to_numpy(), return_inverse=True)
+def _run_chains(
+    key: np.ndarray,
+    data: tuple[np.ndarray, ...],
+    n_players: int,
+    n_bases: int,
+    config: ShotDnaConfig,
+    chains: int,
+) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """Draw the chains one after the other. Return the draws and divergences by chain."""
+    player_idx, basis_idx, offset, attempts, makes = data
     mcmc = MCMC(
         NUTS(model, target_accept_prob=config.target_accept),
         num_warmup=config.mcmc_warmup,
         num_samples=config.mcmc_samples,
-        num_chains=config.mcmc_chains,
+        num_chains=chains,
         chain_method="sequential",
         progress_bar=False,
     )
     mcmc.run(
-        jax.random.PRNGKey(config.seed),
+        jnp.asarray(key),
         jnp.asarray(player_idx),
-        jnp.asarray(rows["basis_k"].to_numpy() - 1),
-        jnp.asarray(rows["offset"].to_numpy(dtype=float)),
-        jnp.asarray(rows["attempts"].to_numpy(dtype=int)),
-        len(player_ids),
+        jnp.asarray(basis_idx),
+        jnp.asarray(offset),
+        jnp.asarray(attempts),
+        n_players,
         n_bases,
         config,
-        makes=jnp.asarray(rows["makes"].to_numpy(dtype=int)),
+        makes=jnp.asarray(makes),
         extra_fields=("diverging",),
     )
+    samples = mcmc.get_samples(group_by_chain=True)
+    diverging = mcmc.get_extra_fields(group_by_chain=True)["diverging"]
+    return {name: np.asarray(value) for name, value in samples.items()}, np.asarray(diverging)
 
-    max_rhat, min_ess = chain_diagnostics(mcmc.get_samples(group_by_chain=True))
 
-    samples = {name: np.asarray(value) for name, value in mcmc.get_samples().items()}
+def fit_effects(
+    rows: pd.DataFrame,
+    *,
+    n_bases: int,
+    config: ShotDnaConfig,
+    workers: int = 1,
+    step: str = "player_model",
+) -> Posterior:
+    """Fit the player effects with NUTS and return the draws and the diagnostics.
+
+    With more than 1 worker, each chain runs in its own process with the same
+    program and the same seed as in one process, so the draws are the same. jax
+    `chain_method="parallel"` is not used: it compiles a different program, and
+    its rounding changes the draws. Each finished chain sends a progress event.
+    """
+    _check_basis(rows, n_bases)
+    player_ids, player_idx = np.unique(rows["player_id"].to_numpy(), return_inverse=True)
+    data = (
+        player_idx,
+        rows["basis_k"].to_numpy() - 1,
+        rows["offset"].to_numpy(dtype=float),
+        rows["attempts"].to_numpy(dtype=int),
+        rows["makes"].to_numpy(dtype=int),
+    )
+    key = jax.random.PRNGKey(config.seed)
+    chains = config.mcmc_chains
+    if workers > 1 and chains > 1:
+        done = []
+
+        def finished(position: int, result: object) -> None:
+            done.append(position)
+            progress.emit(progress.Event("progress", step, done=len(done), total=chains))
+
+        parts = in_workers(
+            _run_chains,
+            [
+                (np.asarray(chain_key), data, len(player_ids), n_bases, config, 1)
+                for chain_key in jax.random.split(key, chains)
+            ],
+            workers=workers,
+            on_done=finished,
+        )
+        grouped = {name: np.concatenate([z[name] for z, _ in parts]) for name in parts[0][0]}
+        diverging = np.concatenate([d for _, d in parts])
+    else:
+        grouped, diverging = _run_chains(
+            np.asarray(key), data, len(player_ids), n_bases, config, chains
+        )
+
+    max_rhat, min_ess = chain_diagnostics(grouped)
+
+    samples = {name: value.reshape(-1, *value.shape[2:]) for name, value in grouped.items()}
     alpha = samples["s_a"][:, None] * samples["z_a"]
     effect = alpha[:, :, None] + samples["s_b"][:, None, :] * samples["z_b"]
     return Posterior(
@@ -136,7 +197,7 @@ def fit_effects(rows: pd.DataFrame, *, n_bases: int, config: ShotDnaConfig) -> P
         effect=effect,
         max_rhat=max_rhat,
         min_ess=min_ess,
-        divergences=int(np.sum(np.asarray(mcmc.get_extra_fields()["diverging"]))),
+        divergences=int(diverging.sum()),
     )
 
 

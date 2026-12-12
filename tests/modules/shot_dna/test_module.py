@@ -356,7 +356,7 @@ def test_a_fit_that_did_not_converge_is_not_published(full_run, monkeypatch):
     stored = module._stored(ctx)
     shots = ctx.read("core.fct_shot", seasons=["2025-26"]).assign(p=0.5)
 
-    def not_converged(rows, *, n_bases, config):
+    def not_converged(rows, *, n_bases, config, **_):
         n = rows["player_id"].nunique()
         return Posterior(
             player_ids=np.sort(rows["player_id"].unique()),
@@ -391,3 +391,30 @@ def test_season_run_emits_league_folds_and_player_model(rolled_back):
     ends = {e.step for e in events if e.kind == "end"}
     assert ends >= {"league", "player_model", "coverage", "split_half"}
     assert {e.season for e in events} == {"2024-25"}
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_workers_reach_the_player_model(full_run, monkeypatch, workers):
+    con, stored_module, *_ = full_run
+    module = ShotDna(CONFIG, workers=workers)
+    ctx = Context(
+        con,
+        module.manifest,
+        published_seasons=published_seasons(2023, TODAY),
+        current_season="2025-26",
+    )
+    stored = stored_module._stored(ctx)
+    shots = ctx.read("core.fct_shot", seasons=["2025-26"]).assign(p=0.5)
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def spy(rows, *, n_bases, config, workers=1, step="player_model"):
+        seen.append(workers)
+        raise Stop
+
+    monkeypatch.setattr("esa.modules.shot_dna.module.fit_effects", spy)
+    with pytest.raises(Stop):
+        module._making(shots, "2025-26", stored)
+    assert seen == [workers]

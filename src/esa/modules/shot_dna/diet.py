@@ -1,11 +1,7 @@
 """Shot diet: fixed NMF basis maps of the court, and the weights of each player on them."""
 
-import contextlib
-import multiprocessing
-import signal
 import warnings
-from collections.abc import Callable, Sequence
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -18,6 +14,7 @@ from sklearn.exceptions import ConvergenceWarning
 from esa import progress
 from esa.modules.shot_dna.config import ShotDnaConfig, ShotDnaError
 from esa.modules.shot_dna.court import cell_index, grid_shape, in_half_court
+from esa.parallel import in_workers
 
 PLAYER_SEASON = ("season", "player_id")
 
@@ -82,72 +79,11 @@ def _fit_seed(X: np.ndarray, k: int, seed: int, max_iter: int) -> tuple[np.ndarr
     return _fit_one(X, k, seed=seed, max_iter=max_iter)
 
 
-def _ignore_interrupt() -> None:
-    """A worker leaves Ctrl-C to the parent, which then stops all workers."""
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-
-
-def _one_thread() -> contextlib.AbstractContextManager:
-    """One BLAS thread in each worker, so that the workers share the cores."""
-    try:
-        from threadpoolctl import threadpool_limits  # a dependency of scikit-learn
-    except ImportError:
-        return contextlib.nullcontext()
-    return threadpool_limits(1)
-
-
-def _call_with_one_thread(function: Callable, args: tuple):
-    with _one_thread():
-        return function(*args)
-
-
-def _in_workers(
-    function: Callable,
-    tasks: list[tuple],
-    *,
-    workers: int,
-    on_done: Callable[[int, int], None] | None = None,
-) -> list:
-    """Run function(*task) for each task. Return the results in the sequence of the tasks.
-
-    With 1 worker the tasks run in this process. `on_done(task, done)` gets the
-    position of each finished task and the number of finished tasks.
-    """
-    if workers <= 1 or len(tasks) <= 1:
-        results = []
-        for position, task in enumerate(tasks):
-            results.append(function(*task))
-            if on_done is not None:
-                on_done(position, results[-1])
-        return results
-
-    pool = ProcessPoolExecutor(
-        max_workers=min(workers, len(tasks)),
-        mp_context=multiprocessing.get_context("spawn"),
-        initializer=_ignore_interrupt,
-    )
-    try:
-        futures = [pool.submit(_call_with_one_thread, function, task) for task in tasks]
-        positions = {future: position for position, future in enumerate(futures)}
-        for future in as_completed(futures):
-            result = future.result()
-            if on_done is not None:
-                on_done(positions[future], result)
-        results = [future.result() for future in futures]
-    except BaseException:  # also Ctrl-C: do not wait for the running fits
-        for process in list((pool._processes or {}).values()):
-            process.terminate()
-        pool.shutdown(cancel_futures=True)
-        raise
-    pool.shutdown()
-    return results
-
-
 def fit_bases(
     X: np.ndarray, k: int, *, seeds: int, max_iter: int, base_seed: int, workers: int = 1
 ) -> tuple[np.ndarray, list[np.ndarray]]:
     """Fit k bases from each seed. Return the best bases and the bases of each seed."""
-    fits = _in_workers(
+    fits = in_workers(
         _fit_seed, [(X, k, base_seed + s, max_iter) for s in range(seeds)], workers=workers
     )
     best = min(range(seeds), key=lambda s: fits[s][1])
@@ -279,7 +215,7 @@ def select_config(shots: pd.DataFrame, config: ShotDnaConfig, *, workers: int = 
         done.append(position)
         _report_point(points[position], done=len(done), total=len(points))
 
-    _in_workers(_grid_point, tasks, workers=workers, on_done=finished)
+    in_workers(_grid_point, tasks, workers=workers, on_done=finished)
     grid = pd.DataFrame(points, columns=["k", "sigma_ft", "heldout_ll", "stability"])
 
     stable = grid[grid["stability"] >= config.stability_min]
