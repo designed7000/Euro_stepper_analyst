@@ -150,7 +150,8 @@ Input: `fct_shot` with location, action type, shot value, period, and result.
 
 - Published seasons: 2015-16 to now. The module runs for each season.
 - A player who changes team has one player-season across his teams.
-- Each player has a page. The leaderboard and the similarity list include only player-seasons with 200 shots or more.
+- Each player has a page. In a complete season, the leaderboard and the similarity list include only player-seasons with 200 shots or more.
+- The current season is the main focus of the platform, so its minimum grows with the season: 200 × the share of a full season played, and never below 50 shots for the leaderboard or 100 shots for the similarity list.
 - The daily run fits the current season only. Past seasons run again only when the module version changes.
 
 ### 6.1 Shot diet (where a player shoots)
@@ -160,9 +161,9 @@ Input: `fct_shot` with location, action type, shot value, period, and result.
 3. The result is K basis maps (for example "corner three", "restricted area") and K weights for each player.
 4. The weights are the Shot DNA vector of the player.
 
-**[call]** Fit the bases one time on all published seasons, then keep them fixed. Seasons are then comparable.
+**[call]** Fit the bases one time on the complete published seasons, then keep them fixed. Seasons are then comparable, and the bases do not depend on the day of the fit.
 Select K by reconstruction error on held-out data and by the stability of the bases across random starts.
-For a new day of the current season, calculate the weights with non-negative least squares on the fixed bases.
+**[owner decision]** For a new day of the current season, calculate the weights with a Kullback-Leibler fit on the fixed bases. This is the same loss as the basis fit.
 
 ### 6.2 Shot making (how well a player shoots)
 
