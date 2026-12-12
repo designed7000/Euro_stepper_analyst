@@ -12,7 +12,7 @@ def test_paths_derive_from_lake_dir(tmp_path, monkeypatch):
 
 
 def test_train_workers_default_and_env(monkeypatch):
-    assert Settings().train_workers == 4
+    assert Settings().train_workers == 3
     monkeypatch.setenv("ESA_TRAIN_WORKERS", "2")
     assert Settings().train_workers == 2
     monkeypatch.setenv("ESA_TRAIN_WORKERS", "0")

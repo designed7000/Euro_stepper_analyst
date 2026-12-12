@@ -120,7 +120,7 @@ def _prepared_version(con: duckdb.DuckDBPyConnection, module: str) -> str | None
     return rows[0][0] if rows else None
 
 
-def _done_seasons(con: duckdb.DuckDBPyConnection, module: str, version: str) -> set[str]:
+def done_seasons(con: duckdb.DuckDBPyConnection, module: str, version: str) -> set[str]:
     """Seasons with an ok row since the latest prepare. Older rows describe dropped tables."""
     rows = con.execute(
         """
@@ -159,7 +159,7 @@ def _check_tables_exist(con: duckdb.DuckDBPyConnection, manifest: Manifest) -> N
             )
 
 
-class _StepLog:
+class StepLog:
     """Writes one ops.module_run row for each step and reports the step."""
 
     def __init__(
@@ -213,7 +213,7 @@ def _run_module(
 ) -> None:
     manifest = module.manifest
     ctx = Context(con, manifest, published_seasons=seasons, current_season=current)
-    log = _StepLog(con, manifest, now, report)
+    log = StepLog(con, manifest, now, report)
 
     con.execute("begin transaction")
     try:
@@ -229,7 +229,7 @@ def _run_module(
             log.end()
 
         # After a new version, old 'ok' rows of the same version describe dropped tables.
-        done = set() if is_new else _done_seasons(con, manifest.name, manifest.version)
+        done = set() if is_new else done_seasons(con, manifest.name, manifest.version)
         for season in seasons:
             if (
                 season == current
