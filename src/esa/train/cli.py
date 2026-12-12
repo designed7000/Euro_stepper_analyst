@@ -35,6 +35,7 @@ from esa.train.experiment import (
     reject,
     set_test_season,
 )
+from esa.train.promote import promote
 from esa.train.screen import live_screen
 
 train_app = typer.Typer(no_args_is_help=True, help="Train one stage at a time.")
@@ -369,3 +370,11 @@ def compare(a: str, b: str) -> None:
             difference = None if x is None or y is None else y - x
             table.add_row(*key, _value(x), _value(y), _value(difference))
         _print(table)
+
+
+@runs_app.command("promote")
+def promote_run(name: str) -> None:
+    """Put an approved experiment into the warehouse. `esa daily` then uses its settings."""
+    with _errors():
+        promote(Settings(), name)
+        typer.echo(f"{name} is in the warehouse; esa daily now uses its settings")

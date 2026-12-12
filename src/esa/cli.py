@@ -16,6 +16,7 @@ from esa.modules.runner import StepResult, run_modules
 from esa.seasons import season_label, season_start_year
 from esa.settings import Settings
 from esa.train.cli import runs_app, train_app
+from esa.train.promote import promoted_config
 from esa.warehouse import run_log
 from esa.warehouse.build import build_warehouse
 from esa.warehouse.db import connect
@@ -77,11 +78,14 @@ def _build(settings: Settings) -> None:
         raise error
 
 
-def load_modules() -> list[Module]:
-    """Return the registered modules. The import is here because JAX is slow to import."""
-    from esa.modules.registry import MODULES
+def load_modules(settings: Settings) -> list[Module]:
+    """Return the registered modules, with the promoted settings if there are any.
 
-    return MODULES
+    The import is here because JAX is slow to import.
+    """
+    from esa.modules.registry import build_modules
+
+    return build_modules(promoted_config(settings))
 
 
 def _print_step(result: StepResult) -> None:
@@ -98,7 +102,7 @@ def _run(settings: Settings) -> None:
         try:
             run_modules(
                 con,
-                load_modules(),
+                load_modules(settings),
                 first_season=settings.first_season,
                 today=utc_now().date(),
                 on_step=_print_step,
