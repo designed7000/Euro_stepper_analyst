@@ -86,7 +86,7 @@ def published_seasons(first_season: int, today: date) -> tuple[str, ...]:
     return tuple(season_label(year) for year in range(first_season, season_start_year(today) + 1))
 
 
-def _ensure_table(con: duckdb.DuckDBPyConnection) -> None:
+def ensure_run_table(con: duckdb.DuckDBPyConnection) -> None:
     con.execute("create schema if not exists ops")
     con.execute("create sequence if not exists ops.module_run_seq")
     con.execute(
@@ -271,7 +271,7 @@ def run_modules(
     ordered = order_modules(modules)
     seasons = published_seasons(first_season, today)
     current = season_label(season_start_year(today))
-    _ensure_table(con)
+    ensure_run_table(con)
 
     results: list[StepResult] = []
 
