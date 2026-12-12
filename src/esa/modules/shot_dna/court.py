@@ -49,7 +49,9 @@ def in_half_court(y_ft: np.ndarray) -> np.ndarray:
     return np.asarray(y_ft) < Y_MAX
 
 
-def hex_index(x_ft: np.ndarray, y_ft: np.ndarray, radius_ft: float) -> tuple[np.ndarray, np.ndarray]:
+def hex_index(
+    x_ft: np.ndarray, y_ft: np.ndarray, radius_ft: float
+) -> tuple[np.ndarray, np.ndarray]:
     """Return the axial (q, r) of the pointy-top hexagon of each point, by cube rounding."""
     x, y = np.asarray(x_ft, dtype=float), np.asarray(y_ft, dtype=float)
     frac_q = (math.sqrt(3) / 3 * x - y / 3) / radius_ft

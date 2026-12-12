@@ -181,9 +181,7 @@ def test_failure_in_a_season_names_the_season(con):
 def test_failed_first_run_leaves_no_ok_rows_and_runs_all_again(con):
     with pytest.raises(ModuleRunError):
         _run(con, Toy(fail_in="finalize"))
-    assert con.execute("select count(*) from ops.module_run where status = 'ok'").fetchone() == (
-        0,
-    )
+    assert con.execute("select count(*) from ops.module_run where status = 'ok'").fetchone() == (0,)
     toy = Toy()
     _run(con, toy)
     assert toy.calls == ["prepare", *[f"season {s}" for s in SEASONS], "finalize"]
@@ -316,9 +314,9 @@ def test_print_failure_does_not_destroy_the_run(con):
 def test_print_failure_keeps_the_real_cause(con):
     with pytest.raises(ModuleRunError, match="boom"):
         _run(con, Toy(fail_in="finalize"), on_step=_broken_print)
-    assert con.execute(
-        "select message from ops.module_run where status = 'failed'"
-    ).fetchall() == [("boom",)]
+    assert con.execute("select message from ops.module_run where status = 'failed'").fetchall() == [
+        ("boom",)
+    ]
 
 
 def test_order_keeps_the_registry_order_of_independent_inputs():

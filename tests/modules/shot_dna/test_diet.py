@@ -46,9 +46,7 @@ def _basis_of(H, region):
 
 
 def test_densities_rows_sum_to_one_and_skip_beyond_half_court():
-    shots = make_shots(
-        [SynthPlayer(1, 100, {"rim": 1.0}), SynthPlayer(2, 5, {"rim": 1.0})]
-    )
+    shots = make_shots([SynthPlayer(1, 100, {"rim": 1.0}), SynthPlayer(2, 5, {"rim": 1.0})])
     first = shots.index[shots["player_id"] == 1][0]
     shots.loc[first, "loc_y_ft"] = 60.0
     shots.loc[shots["player_id"] == 2, "loc_y_ft"] = 60.0

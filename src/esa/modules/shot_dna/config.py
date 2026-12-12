@@ -31,6 +31,8 @@ class ShotDnaConfig:
     mcmc_samples: int = 1000
     mcmc_chains: int = 4
     target_accept: float = 0.9
+    max_rhat_limit: float = 1.05
+    max_divergence_share: float = 0.01
     prior_mu: float = 0.2
     prior_alpha: float = 0.3
     prior_beta: float = 0.3

@@ -9,6 +9,7 @@ from synth import REGIONS, SynthPlayer, make_shots
 from esa.modules.context import Context
 from esa.modules.runner import published_seasons, run_modules
 from esa.modules.shot_dna.config import ShotDnaConfig, ShotDnaError
+from esa.modules.shot_dna.making import Posterior
 from esa.modules.shot_dna.module import ShotDna, manifest_for
 
 CONFIG = ShotDnaConfig(
@@ -20,6 +21,8 @@ CONFIG = ShotDnaConfig(
     mcmc_warmup=100,
     mcmc_samples=100,
     mcmc_chains=1,
+    max_rhat_limit=1.5,  # short test chains; the real limit is in ShotDnaConfig
+    max_divergence_share=0.5,
     similar_candidates=20,
 )
 TODAY = date(2025, 11, 15)
@@ -294,16 +297,22 @@ def test_season_with_one_game_skips_the_making_model(rolled_back):
     module.run_season(_next_season_context(con, module), "2026-27")
     assert _count(con, "player_dna", "2026-27") > 0
     assert _count(con, "player_making", "2026-27") == 0
-    assert con.execute(
-        """
+    assert (
+        con.execute(
+            """
         select count(*) from shot_dna.validation
         where season = '2026-27' and check_name = 'league_model' and metric = 'skipped'
           and subgroup = 'fewer than 2 games'
         """
-    ).fetchall()[0][0] == 1
-    assert con.execute(
-        "select count(expected_makes), count(*) from shot_dna.shot_cells where season = '2026-27'"
-    ).fetchall()[0][0] == 0
+        ).fetchall()[0][0]
+        == 1
+    )
+    assert (
+        con.execute(
+            "select count(expected_makes), count(*) from shot_dna.shot_cells where season = '2026-27'"
+        ).fetchall()[0][0]
+        == 0
+    )
     assert _count(con, "shot_cells", "2026-27") > 0
 
 
@@ -312,9 +321,7 @@ def test_prepare_with_no_complete_season_fails(tmp_path):
     shots = make_shots(_regulars(2, 1), season="2025-26", games=2, seed=1)
     _load(con, shots)
     module = ShotDna(CONFIG)
-    ctx = Context(
-        con, module.manifest, published_seasons=("2025-26",), current_season="2025-26"
-    )
+    ctx = Context(con, module.manifest, published_seasons=("2025-26",), current_season="2025-26")
     with pytest.raises(ShotDnaError, match="complete season"):
         module.prepare(ctx)
     con.close()
@@ -335,3 +342,31 @@ def test_registry_has_shot_dna():
 
     assert [m.manifest.name for m in MODULES] == ["shot_dna"]
     assert isinstance(MODULES[0], ShotDna)
+
+
+def test_a_fit_that_did_not_converge_is_not_published(full_run, monkeypatch):
+    con, module, *_ = full_run
+    ctx = Context(
+        con,
+        module.manifest,
+        published_seasons=published_seasons(2023, TODAY),
+        current_season="2025-26",
+    )
+    stored = module._stored(ctx)
+    shots = ctx.read("core.fct_shot", seasons=["2025-26"]).assign(p=0.5)
+
+    def not_converged(rows, *, n_bases, config):
+        n = rows["player_id"].nunique()
+        return Posterior(
+            player_ids=np.sort(rows["player_id"].unique()),
+            mu=np.zeros((4, n_bases)),
+            alpha=np.zeros((4, n)),
+            effect=np.zeros((4, n, n_bases)),
+            max_rhat=2.0,
+            min_ess=2.0,
+            divergences=0,
+        )
+
+    monkeypatch.setattr("esa.modules.shot_dna.module.fit_effects", not_converged)
+    with pytest.raises(ShotDnaError, match="r_hat"):
+        module._making(shots, "2025-26", stored)

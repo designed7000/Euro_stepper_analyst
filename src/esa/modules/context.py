@@ -142,7 +142,9 @@ class Context:
         con.register("_esa_frame", frame[list(output.column_names)])
         try:
             try:
-                con.execute(f"create or replace temp table _esa_cast as select {casts} from _esa_frame")
+                con.execute(
+                    f"create or replace temp table _esa_cast as select {casts} from _esa_frame"
+                )
             except duckdb.Error as exc:
                 raise ModuleOutputError(f"{label}: a value has the wrong type: {exc}") from exc
             keys = ", ".join(quote(k) for k in output.key)
@@ -189,8 +191,9 @@ def _check_frame(
         if not (frame[column] == value).all():
             raise ModuleOutputError(f"{label}: a row is out of the scope {column}={value!r}")
 
-    for column in output.columns:
-        if not column.nullable and frame[column.name].isna().any():
-            raise ModuleOutputError(f"{label}: null in column {column.name}")
+    for declared_column in output.columns:
+        name = declared_column.name
+        if not declared_column.nullable and frame[name].isna().any():
+            raise ModuleOutputError(f"{label}: null in column {name}")
     if frame.duplicated(list(output.key)).any():
         raise ModuleOutputError(f"{label}: the key is not unique")

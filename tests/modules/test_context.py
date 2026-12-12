@@ -23,9 +23,7 @@ TOY = Manifest("toy", "1", inputs=("core.fct_shot",), outputs=(OUT, VALIDATION_T
 @pytest.fixture
 def ctx(con):
     create_outputs(con, TOY)
-    return Context(
-        con, TOY, published_seasons=("2024-25", "2025-26"), current_season="2025-26"
-    )
+    return Context(con, TOY, published_seasons=("2024-25", "2025-26"), current_season="2025-26")
 
 
 def _score(season, value, player_id=1):
