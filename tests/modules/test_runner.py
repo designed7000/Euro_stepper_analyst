@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -237,3 +237,90 @@ def test_failed_step_is_reported(con):
     with pytest.raises(ModuleRunError):
         _run(con, Toy(fail_in="finalize"), on_step=seen.append)
     assert (seen[-1].step, seen[-1].status) == ("finalize", "failed")
+
+
+class BadWrite(Toy):
+    """Fails with a real DuckDB error inside the transaction of the runner."""
+
+    def run_season(self, ctx, season):
+        frame = pd.DataFrame({"season": [season], "value": ["not a number"]})
+        ctx.write("score", frame, scope={"season": season})
+
+
+class SkipSeasons(Toy):
+    """Writes no rows for some seasons, as before a backfill."""
+
+    def __init__(self, skip, **kwargs):
+        super().__init__(**kwargs)
+        self.skip = skip
+
+    def run_season(self, ctx, season):
+        if season in self.skip:
+            self._step(f"season {season}")
+        else:
+            super().run_season(ctx, season)
+
+
+def _broken_print(_result):
+    raise BrokenPipeError
+
+
+def test_database_error_in_a_step_keeps_its_real_message(con):
+    with pytest.raises(ModuleRunError, match="wrong type"):
+        _run(con, BadWrite())
+    message = con.execute("select message from ops.module_run where status = 'failed'").fetchone()
+    assert "wrong type" in message[0] and "aborted" not in message[0]
+
+
+def test_past_season_with_no_rows_runs_again(con):
+    _run(con, SkipSeasons({"2023-24"}))
+    toy = Toy()
+    _run(con, toy)
+    assert toy.calls == ["season 2023-24", "season 2025-26", "finalize"]
+    assert set(_scores(con)) == set(SEASONS)
+
+
+def test_ok_rows_before_the_latest_prepare_do_not_count(con):
+    run_modules(con, [Toy(version="1")], first_season=2023, today=TODAY)
+    run_modules(con, [Toy(version="2")], first_season=2023, today=TODAY)
+    run_modules(con, [Toy(version="1")], first_season=2024, today=TODAY)
+    toy = Toy(version="1")
+    run_modules(con, [toy], first_season=2023, today=TODAY)
+    assert "season 2023-24" in toy.calls and "season 2024-25" not in toy.calls
+
+
+def test_latest_prepare_does_not_depend_on_the_clock(con):
+    def at(hour):
+        return lambda: datetime(2025, 11, 15, hour)
+
+    _run(con, Toy(version="1", value=1.0), now=at(12))
+    _run(con, Toy(version="2", value=2.0), now=at(10))
+    toy = Toy(version="1", value=3.0)
+    _run(con, toy, now=at(11))
+    assert toy.calls[0] == "prepare"
+    assert _scores(con) == {s: 3.0 for s in SEASONS}
+
+
+def test_new_output_table_needs_a_new_version(con):
+    _run(con, Toy())
+    with pytest.raises(ManifestError, match="change the module version"):
+        _run(con, Toy(outputs=(SCORE, OLD_OUT, VALIDATION_TABLE)))
+    assert stored_columns(con, "toy", "old_out") is None
+
+
+def test_print_failure_does_not_destroy_the_run(con):
+    _run(con, Toy(value=1.0), on_step=_broken_print)
+    assert _scores(con) == {s: 1.0 for s in SEASONS}
+
+
+def test_print_failure_keeps_the_real_cause(con):
+    with pytest.raises(ModuleRunError, match="boom"):
+        _run(con, Toy(fail_in="finalize"), on_step=_broken_print)
+    assert con.execute(
+        "select message from ops.module_run where status = 'failed'"
+    ).fetchall() == [("boom",)]
+
+
+def test_order_keeps_the_registry_order_of_independent_inputs():
+    p = Toy("p", inputs=("r.score", "q.score"))
+    assert _names(order_modules([p, Toy("q"), Toy("r")])) == ["q", "r", "p"]

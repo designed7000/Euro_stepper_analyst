@@ -1,5 +1,6 @@
 """The context of a module: the only way a module reads and writes the warehouse."""
 
+import contextlib
 from collections.abc import Mapping, Sequence
 
 import duckdb
@@ -144,6 +145,12 @@ class Context:
                 con.execute(f"create or replace temp table _esa_cast as select {casts} from _esa_frame")
             except duckdb.Error as exc:
                 raise ModuleOutputError(f"{label}: a value has the wrong type: {exc}") from exc
+            keys = ", ".join(quote(k) for k in output.key)
+            repeated = con.execute(
+                f"select 1 from _esa_cast group by {keys} having count(*) > 1 limit 1"
+            ).fetchall()
+            if repeated:
+                raise ModuleOutputError(f"{label}: the key is not unique after the cast")
             if scope:
                 where = " and ".join(f"{quote(c)} = ?" for c in scope)
                 con.execute(f"delete from {target} where {where}", list(scope.values()))
@@ -152,7 +159,10 @@ class Context:
             con.execute(f"insert into {target} ({names}) select {names} from _esa_cast")
             con.execute("drop table _esa_cast")
         finally:
-            con.unregister("_esa_frame")
+            # After a DuckDB error the transaction is aborted, so this call fails too.
+            # It must not replace the real error.
+            with contextlib.suppress(duckdb.Error):
+                con.unregister("_esa_frame")
 
     def _output(self, table: str) -> OutputTable:
         for output in self._manifest.outputs:

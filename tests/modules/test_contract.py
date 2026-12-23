@@ -72,3 +72,11 @@ def test_unknown_column_type_is_rejected():
     table = replace(OUT, columns=(*OUT.columns[:2], Column("value", "FLOAT", True)))
     with pytest.raises(ManifestError, match="FLOAT"):
         check_manifest(Manifest("toy", "1", (), (table, VALIDATION_TABLE)))
+
+
+@pytest.mark.parametrize(
+    "name", ["core", "staging", "ops", "main", "information_schema", "pg_catalog", "temp", "system"]
+)
+def test_reserved_schema_name_is_rejected(name):
+    with pytest.raises(ManifestError, match="reserved"):
+        check_manifest(Manifest(name, "1", (), (OUT, VALIDATION_TABLE)))
