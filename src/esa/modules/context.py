@@ -7,6 +7,7 @@ import pandas as pd
 
 from esa.modules.contract import (
     Manifest,
+    ManifestError,
     ModuleAccessError,
     ModuleOutputError,
     OutputTable,
@@ -32,9 +33,18 @@ def _qualified(table: str) -> str:
 
 
 def create_outputs(con: duckdb.DuckDBPyConnection, manifest: Manifest) -> None:
-    """Make the schema of the module and each of its output tables if absent."""
+    """Make the schema of the module and each of its output tables if absent.
+
+    A stored table with different columns needs a new module version: the runner
+    then drops the old tables and runs all seasons again.
+    """
     con.execute(f"create schema if not exists {quote(manifest.name)}")
     for table in manifest.outputs:
+        stored = stored_columns(con, manifest.name, table.name)
+        if stored is not None and stored != [(c.name, c.dtype) for c in table.columns]:
+            raise ManifestError(
+                f"{manifest.name}.{table.name}: columns changed; change the module version"
+            )
         columns = ", ".join(
             f"{quote(c.name)} {c.dtype}{'' if c.nullable else ' not null'}" for c in table.columns
         )

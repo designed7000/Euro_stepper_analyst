@@ -11,6 +11,8 @@ from esa.load.archive import fetch_index
 from esa.load.nba import fetch_game_log, fetch_player_index, fetch_shots
 from esa.load.raw_store import GAME_LOG, PLAYER_INDEX, SHOTS
 from esa.load.run import run_backfill, run_daily_load
+from esa.modules.contract import Module
+from esa.modules.runner import StepResult, run_modules
 from esa.seasons import season_label, season_start_year
 from esa.settings import Settings
 from esa.warehouse import run_log
@@ -72,6 +74,51 @@ def _build(settings: Settings) -> None:
         raise error
 
 
+def load_modules() -> list[Module]:
+    """Return the registered modules. The import is here because JAX is slow to import."""
+    from esa.modules.registry import MODULES
+
+    return MODULES
+
+
+def _print_step(result: StepResult) -> None:
+    season = result.season or "-"
+    typer.echo(f"{result.module} {result.step} {season} {result.status} {result.seconds:.1f}s")
+
+
+def _run(settings: Settings) -> None:
+    """Run the analysis modules and record the run, with its own start and finish time."""
+    con = connect(settings)
+    try:
+        run_log.ensure(con)
+        run_id = run_log.start(con, "run", None, utc_now())
+
+        error: BaseException | None = None
+        try:
+            run_modules(
+                con,
+                load_modules(),
+                first_season=settings.first_season,
+                today=utc_now().date(),
+                on_step=_print_step,
+            )
+        except BaseException as exc:  # noqa: BLE001 - also Ctrl-C: recorded, then raised again
+            error = exc
+
+        run_log.finish(
+            con,
+            run_id,
+            status="failed" if error else "ok",
+            last_game_date=None,
+            message=run_log.error_message(error) if error else None,
+            now=utc_now(),
+        )
+    finally:
+        con.close()
+    if error:
+        raise error
+
+
 @app.command()
 def version() -> None:
     """Print the package version."""
@@ -99,12 +146,22 @@ def build() -> None:
 
 
 @app.command()
+def run() -> None:
+    """Run the analysis modules in dependency order."""
+    try:
+        _run(Settings())
+    except Exception as exc:
+        raise _fail(exc) from exc
+
+
+@app.command()
 def daily() -> None:
-    """Do the daily run: load, then build. A failed step stops the run."""
+    """Do the daily run: load, build, then run. A failed step stops the run."""
     try:
         settings = Settings()
         _load(settings, utc_now(), backfill=False)
         _build(settings)
+        _run(settings)
     except Exception as exc:
         raise _fail(exc) from exc
 
