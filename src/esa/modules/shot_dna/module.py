@@ -36,7 +36,13 @@ from esa.modules.shot_dna.league import (
     league_metrics,
     oof_predict,
 )
-from esa.modules.shot_dna.making import aggregate, coverage, fit_effects, summarize
+from esa.modules.shot_dna.making import (
+    aggregate,
+    check_diagnostics,
+    coverage,
+    fit_effects,
+    summarize,
+)
 from esa.modules.shot_dna.similarity import ground_cost, nearest
 
 _SHOTS = "core.fct_shot"
@@ -239,9 +245,9 @@ def _player_seasons(
 class ShotDna:
     """Where a player shoots, how well, and which players are similar."""
 
-    def __init__(self, config: ShotDnaConfig = ShotDnaConfig()) -> None:  # noqa: B008 - frozen
-        self.config = config
-        self.manifest = manifest_for(config)
+    def __init__(self, config: ShotDnaConfig | None = None) -> None:
+        self.config = config or ShotDnaConfig()
+        self.manifest = manifest_for(self.config)
 
     def prepare(self, ctx: Context) -> None:
         """Select and fit the fixed bases on the complete seasons."""
@@ -365,9 +371,7 @@ class ShotDna:
         if fit.empty:
             return None
         _, X = densities(fit, cell_ft=cfg.cell_ft, sigma_ft=stored.sigma_ft)
-        H, _ = fit_bases(
-            X, stored.k, seeds=1, max_iter=cfg.nmf_max_iter, base_seed=cfg.seed
-        )
+        H, _ = fit_bases(X, stored.k, seeds=1, max_iter=cfg.nmf_max_iter, base_seed=cfg.seed)
         return align_bases(stored.H, H)
 
     def _player_dna(self, shots: pd.DataFrame, season: str, stored: _Stored) -> pd.DataFrame:
@@ -415,6 +419,7 @@ class ShotDna:
 
         rows = aggregate(half, bin_width=cfg.logit_bin_width)
         post = fit_effects(rows, n_bases=stored.k, config=cfg)
+        check_diagnostics(post, cfg)
         making = summarize(rows, post).assign(season=season)
         diagnostics = _metrics(
             ("max_rhat", "all", post.max_rhat),
@@ -426,9 +431,7 @@ class ShotDna:
         post_a = fit_effects(
             aggregate(half_a, bin_width=cfg.logit_bin_width), n_bases=stored.k, config=cfg
         )
-        held_out = coverage(
-            post_a, aggregate(half_b, bin_width=cfg.logit_bin_width), seed=cfg.seed
-        )
+        held_out = coverage(post_a, aggregate(half_b, bin_width=cfg.logit_bin_width), seed=cfg.seed)
         return making, [
             _validation("season", season, "mcmc", diagnostics),
             _validation("season", season, "coverage", held_out),
@@ -439,9 +442,7 @@ class ShotDna:
         if H is None:
             metrics = _metrics(("skipped", "no other fit season", 1.0))
         else:
-            metrics = split_half_reliability(
-                shots, H, sigma_ft=stored.sigma_ft, config=self.config
-            )
+            metrics = split_half_reliability(shots, H, sigma_ft=stored.sigma_ft, config=self.config)
         return _validation("season", season, "split_half", metrics)
 
     def run_season(self, ctx: Context, season: str) -> None:

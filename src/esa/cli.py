@@ -92,8 +92,6 @@ def _run(settings: Settings) -> None:
     try:
         run_log.ensure(con)
         run_id = run_log.start(con, "run", None, utc_now())
-
-        error: BaseException | None = None
         try:
             run_modules(
                 con,
@@ -102,21 +100,19 @@ def _run(settings: Settings) -> None:
                 today=utc_now().date(),
                 on_step=_print_step,
             )
-        except BaseException as exc:  # noqa: BLE001 - also Ctrl-C: recorded, then raised again
-            error = exc
-
-        run_log.finish(
-            con,
-            run_id,
-            status="failed" if error else "ok",
-            last_game_date=None,
-            message=run_log.error_message(error) if error else None,
-            now=utc_now(),
-        )
+        except BaseException as exc:  # also Ctrl-C: recorded, then raised again
+            run_log.finish(
+                con,
+                run_id,
+                status="failed",
+                last_game_date=None,
+                message=run_log.error_message(exc),
+                now=utc_now(),
+            )
+            raise
+        run_log.finish(con, run_id, status="ok", last_game_date=None, message=None, now=utc_now())
     finally:
         con.close()
-    if error:
-        raise error
 
 
 @app.command()

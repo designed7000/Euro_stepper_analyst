@@ -83,9 +83,7 @@ def _dependencies(manifest: Manifest, by_name: dict[str, Module]) -> list[str]:
 
 def published_seasons(first_season: int, today: date) -> tuple[str, ...]:
     """Return each season from the first season to the season of today."""
-    return tuple(
-        season_label(year) for year in range(first_season, season_start_year(today) + 1)
-    )
+    return tuple(season_label(year) for year in range(first_season, season_start_year(today) + 1))
 
 
 def _ensure_table(con: duckdb.DuckDBPyConnection) -> None:
