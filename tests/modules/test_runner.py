@@ -322,3 +322,52 @@ def test_print_failure_keeps_the_real_cause(con):
 def test_order_keeps_the_registry_order_of_independent_inputs():
     p = Toy("p", inputs=("r.score", "q.score"))
     assert _names(order_modules([p, Toy("q"), Toy("r")])) == ["q", "r", "p"]
+
+
+class Vandal(Toy):
+    """Goes around the Context and runs SQL on the connection."""
+
+    def __init__(self, *statements, **kwargs):
+        super().__init__(**kwargs)
+        self.statements = statements
+
+    def finalize(self, ctx):
+        for sql in self.statements:
+            ctx._con.execute(sql)
+
+
+def _shots(con):
+    return con.execute("select * from core.fct_shot order by all").fetchall()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "delete from core.fct_shot where player_id = 2",
+        "update core.fct_shot set player_id = 9 where player_id = 2",
+        "insert into core.fct_shot values ('2025-26', 3)",
+        "drop table core.fct_shot",
+        "alter table core.fct_shot rename column player_id to player",
+        "create table core.extra (x integer)",
+    ],
+)
+def test_a_module_that_changes_core_fails_and_is_undone(con, sql):
+    before = _shots(con)
+    with pytest.raises(ModuleRunError, match="changed core"):
+        _run(con, Vandal(sql))
+    assert _shots(con) == before
+    assert stored_columns(con, "core", "extra") is None
+    assert stored_columns(con, "toy", "score") is None  # its results are undone too
+    assert con.execute("select status from ops.module_run").fetchall() == [("failed",)]
+
+
+def test_a_change_of_core_that_the_module_saved_itself_points_to_the_backup(con):
+    module = Vandal("delete from core.fct_shot where player_id = 2", "commit")
+    with pytest.raises(ModuleRunError, match="backup"):
+        _run(con, module)
+
+
+def test_a_change_of_core_saved_in_a_new_transaction_is_found(con):
+    module = Vandal("delete from core.fct_shot where player_id = 2", "commit", "begin transaction")
+    with pytest.raises(ModuleRunError, match="backup"):
+        _run(con, module)
