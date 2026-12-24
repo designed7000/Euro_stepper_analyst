@@ -60,14 +60,14 @@ def test_daily_stops_before_run_when_build_fails(monkeypatch):
 
 
 def test_run_records_a_run_log_row(monkeypatch):
-    monkeypatch.setattr("esa.cli.load_modules", list)
+    monkeypatch.setattr("esa.cli.load_modules", lambda settings: [])
     assert CliRunner().invoke(app, ["run"]).exit_code == 0
     con = connect(Settings())
     assert con.sql("select command, status from ops.run_log").fetchall() == [("run", "ok")]
 
 
 def test_failed_run_is_recorded_and_exits_1(monkeypatch):
-    monkeypatch.setattr("esa.cli.load_modules", list)
+    monkeypatch.setattr("esa.cli.load_modules", lambda settings: [])
     monkeypatch.setattr("esa.cli.run_modules", _raise(RuntimeError("model broke")))
     result = CliRunner().invoke(app, ["run"])
     assert result.exit_code == 1 and "model broke" in result.output
@@ -78,7 +78,7 @@ def test_failed_run_is_recorded_and_exits_1(monkeypatch):
 
 
 def test_interrupted_run_is_recorded_as_failed(monkeypatch):
-    monkeypatch.setattr("esa.cli.load_modules", list)
+    monkeypatch.setattr("esa.cli.load_modules", lambda settings: [])
     monkeypatch.setattr("esa.cli.run_modules", _raise(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
         _run(Settings())
@@ -94,17 +94,18 @@ def test_run_prints_one_line_for_each_step(monkeypatch):
         on_step(StepResult("toy", "finalize", None, "ok", 0.5))
         return []
 
-    monkeypatch.setattr("esa.cli.load_modules", list)
+    monkeypatch.setattr("esa.cli.load_modules", lambda settings: [])
     monkeypatch.setattr("esa.cli.run_modules", fake)
     result = CliRunner().invoke(app, ["run"])
     assert "toy season 2025-26 ok 1.2s" in result.output
     assert "toy finalize - ok 0.5s" in result.output
 
 
-def test_load_modules_returns_the_registry():
+def test_load_modules_returns_the_registry_modules():
     from esa.modules.registry import MODULES
 
-    assert load_modules() is MODULES
+    modules = load_modules(Settings())  # nothing is promoted: the default settings
+    assert [m.manifest for m in modules] == [m.manifest for m in MODULES]
 
 
 def test_daily_build_row_has_its_own_start_and_finish_time(monkeypatch):

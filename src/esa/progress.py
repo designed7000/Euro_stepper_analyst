@@ -4,6 +4,7 @@ With no listener each call does nothing, so `esa run` and the tests are not chan
 """
 
 import contextlib
+import sys
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -62,6 +63,14 @@ def step(name: str) -> Iterator[None]:
     emit(Event("start", name))
     yield
     emit(Event("end", name))
+
+
+def note(step_name: str, text: str) -> None:
+    """Tell the person a fact that does not flag the stage. With no listener, print it."""
+    if _listener.get() is None:
+        print(f"note: {text}", file=sys.stderr)
+    else:
+        emit(Event("metric", step_name, name="note", text=text))
 
 
 def metric(step_name: str, name: str, value: float, text: str | None = None) -> None:

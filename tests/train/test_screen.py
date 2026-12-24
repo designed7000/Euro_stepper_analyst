@@ -157,3 +157,14 @@ def test_a_season_saved_earlier_shows_as_done():
     screen.handle(Event("end", "season", season="2023-24", text="saved earlier"))
     line = _line(_text(screen), "2023-24")
     assert "✓" in line and "saved earlier" in line
+
+
+def test_a_note_shows_one_time_and_is_not_a_warning():
+    screen = _season_stage()
+    note = "1 jax device(s) for 4 chains, so the chains run one after the other"
+    for _ in range(2):  # the player model and the coverage fit both send it
+        screen.handle(Event("metric", "player_model", season="2024-25", name="note", text=note))
+    screen.finish("done")
+    text = _text(screen)
+    assert "Warnings: none" in text and text.count("Note: 1 jax device") == 1
+    assert screen.summary().count("Note: 1 jax device") == 1

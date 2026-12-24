@@ -24,6 +24,8 @@ from esa.train.experiment import (
     check_code_version,
     connect,
     git_commit,
+    interrupted,
+    save_code_changes,
     set_stage,
 )
 from esa.warehouse import run_log
@@ -212,6 +214,7 @@ def run_stage(
                 "kind": "stage",
                 "stage": stage,
                 "git_commit": git_commit(),
+                "code_changes": save_code_changes(exp.path),
                 "module_version": exp.module_version,
                 "workers": workers,
                 "chains": "parallel" if parallel else "sequential",
@@ -230,10 +233,10 @@ def run_stage(
                 with listening(handle):
                     _ACTIONS[stage](run)
                 state = "flagged" if warned or run.flagged(stage) else "done"
-            except (KeyboardInterrupt, duckdb.InterruptException) as exc:
-                set_stage(exp, stage, "stopped")
-                raise KeyboardInterrupt from exc
-            except Exception as exc:  # noqa: BLE001 - the stage state and its note say why
+            except Exception as exc:
+                if interrupted(exc):
+                    set_stage(exp, stage, "stopped")
+                    raise KeyboardInterrupt from exc
                 where = " ".join(p for p in (run.log.step, run.log.season) if p)
                 set_stage(exp, stage, "failed", f"{where}: {run_log.error_message(exc)}")
                 return "failed"

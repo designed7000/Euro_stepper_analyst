@@ -180,12 +180,6 @@ class Selection:
     grid: pd.DataFrame
 
 
-def _report_point(row: dict) -> None:
-    point = f"k={row['k']} sigma={row['sigma_ft']}"
-    for name in ("heldout_ll", "stability"):
-        progress.metric("maps.select", name, row[name], text=point)
-
-
 def _score_smoothing(
     X_a: np.ndarray,
     X_held: np.ndarray,

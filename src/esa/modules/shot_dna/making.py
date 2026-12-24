@@ -1,6 +1,5 @@
 """Player making model: hierarchical Bayesian effects on top of the league make model."""
 
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -16,6 +15,7 @@ from numpyro.infer import MCMC, NUTS
 from scipy.sparse import csr_matrix
 from scipy.special import expit, logit
 
+from esa import progress
 from esa.modules.shot_dna.config import ShotDnaConfig, ShotDnaError
 
 _P_MIN = 1e-4
@@ -117,10 +117,10 @@ def fit_effects(
     _check_basis(rows, n_bases)
     side_by_side = parallel and jax.local_device_count() >= config.mcmc_chains
     if parallel and not side_by_side:
-        print(
-            f"note: {jax.local_device_count()} jax device(s) for {config.mcmc_chains} chains, "
+        progress.note(
+            "player_model",
+            f"{jax.local_device_count()} jax device(s) for {config.mcmc_chains} chains, "
             "so the chains run one after the other",
-            file=sys.stderr,
         )
     player_ids, player_idx = np.unique(rows["player_id"].to_numpy(), return_inverse=True)
     mcmc = MCMC(

@@ -253,10 +253,64 @@ def test_json_round_trip(settings):
     assert stored.config.ks == (6, 8)
     assert [e.name for e in list_all(settings)] == ["first"]
     assert json.loads((exp.path / "experiment.json").read_text())["stages"]["maps"] == "failed"
-    assert sorted(p.name for p in exp.path.iterdir()) == ["experiment.duckdb", "experiment.json"]
+    # a code-*.patch is there too if the source has uncommitted changes
+    names = sorted(p.name for p in exp.path.iterdir() if p.suffix != ".patch")
+    assert names == ["experiment.duckdb", "experiment.json"]
 
 
 def test_load_of_an_unknown_name_is_refused(settings):
     for name in ("missing", "../first"):
         with pytest.raises(ExperimentError):
             load(settings, name)
+
+
+def _git(repo, *args):
+    command = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*command, "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+
+def test_uncommitted_code_is_saved_with_the_experiment(settings, tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "a.py").write_text("x = 1\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "one")
+    monkeypatch.setattr("esa.train.experiment.REPO_ROOT", repo)
+    assert list(_new(settings, "clean").path.glob("code-*.patch")) == []
+
+    (repo / "src" / "a.py").write_text("x = 2\n")
+    (repo / "src" / "new.py").write_text("y = 3\n")
+    exp = _new(settings, "changed")
+    assert exp.git_commit.endswith("-dirty")
+    [patch] = exp.path.glob("code-*.patch")
+    # the commit plus the patch is the code of the run
+    _git(repo, "checkout", "-q", "--", ".")
+    (repo / "src" / "new.py").unlink()
+    _git(repo, "apply", str(patch))
+    assert (repo / "src" / "a.py").read_text() == "x = 2\n"
+    assert (repo / "src" / "new.py").read_text() == "y = 3\n"
+
+
+def test_from_a_busy_experiment_names_that_experiment(settings):
+    source = _new(settings)
+    command = [sys.executable, "-c", _HOLD, str(source.db_path)]
+    holder = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        with pytest.raises(ExperimentError, match="experiment first is busy"):
+            _new(settings, "second", from_name="first")
+    finally:
+        holder.kill()
+        holder.wait()
+    assert _folders(settings) == ["first"]
+
+
+def test_an_interrupted_query_in_create_is_ctrl_c(settings, monkeypatch):
+    def interrupted(con):
+        raise RuntimeError("Query interrupted")  # what DuckDB raises on Ctrl-C
+
+    monkeypatch.setattr("esa.train.experiment._fingerprint", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _new(settings)
+    assert _folders(settings) == []
