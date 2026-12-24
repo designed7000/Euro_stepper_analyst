@@ -146,6 +146,27 @@ def _literal(path: Path) -> str:
     return "'" + str(path).replace("'", "''") + "'"
 
 
+def connect(exp: Experiment, *, read_only: bool = False) -> duckdb.DuckDBPyConnection:
+    """Open the experiment file. A running stage holds its lock."""
+    try:
+        return duckdb.connect(str(exp.db_path), read_only=read_only)
+    except duckdb.IOException as exc:
+        if _busy(exc):
+            message = f"experiment {exp.name} is busy (a stage runs in another window?); try again"
+            raise ExperimentError(message) from exc
+        raise
+
+
+def check_code_version(exp: Experiment) -> None:
+    """A run must be traceable to its code, so the model version cannot change under it."""
+    current = module_version(exp.config)
+    if current != exp.module_version:
+        raise ExperimentError(
+            f"{exp.name} was made with code version {exp.module_version}, the code is now "
+            f"{current}; make a new experiment with --from {exp.name}"
+        )
+
+
 def _fingerprint(con: duckdb.DuckDBPyConnection) -> dict[str, list]:
     rows = con.execute(
         "select season, count(*), sum(hash(t)) from core.fct_shot t group by season order by season"
