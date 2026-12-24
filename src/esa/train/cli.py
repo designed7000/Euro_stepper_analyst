@@ -15,6 +15,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from esa.backup import back_up_warehouse
 from esa.clock import utc_now
 from esa.devices import set_cpu_devices
 from esa.modules.runner import published_seasons
@@ -376,5 +377,7 @@ def compare(a: str, b: str) -> None:
 def promote_run(name: str) -> None:
     """Put an approved experiment into the warehouse. `esa daily` then uses its settings."""
     with _errors():
-        promote(Settings(), name)
+        settings = Settings()
+        promote(settings, name)
+        back_up_warehouse(settings, utc_now())
         typer.echo(f"{name} is in the warehouse; esa daily now uses its settings")

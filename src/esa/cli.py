@@ -6,6 +6,7 @@ from importlib.metadata import version as package_version
 
 import typer
 
+from esa.backup import back_up_raw, back_up_warehouse
 from esa.clock import utc_now
 from esa.load.archive import fetch_index
 from esa.load.nba import fetch_game_log, fetch_player_index, fetch_shots
@@ -134,7 +135,9 @@ def load(
 ) -> None:
     """Get new data from the NBA and write raw files."""
     try:
-        _load(Settings(), utc_now(), backfill)
+        settings = Settings()
+        _load(settings, utc_now(), backfill)
+        back_up_raw(settings)
     except Exception as exc:
         raise _fail(exc) from exc
 
@@ -143,7 +146,9 @@ def load(
 def build() -> None:
     """Build the warehouse tables from the raw files and run the data tests."""
     try:
-        _build(Settings())
+        settings = Settings()
+        _build(settings)
+        back_up_warehouse(settings, utc_now())
     except Exception as exc:
         raise _fail(exc) from exc
 
@@ -152,7 +157,9 @@ def build() -> None:
 def run() -> None:
     """Run the analysis modules in dependency order."""
     try:
-        _run(Settings())
+        settings = Settings()
+        _run(settings)
+        back_up_warehouse(settings, utc_now())
     except Exception as exc:
         raise _fail(exc) from exc
 
@@ -163,10 +170,27 @@ def daily() -> None:
     try:
         settings = Settings()
         _load(settings, utc_now(), backfill=False)
+        back_up_raw(settings)
         _build(settings)
         _run(settings)
+        back_up_warehouse(settings, utc_now())
     except Exception as exc:
         raise _fail(exc) from exc
+
+
+@app.command()
+def backup() -> None:
+    """Copy the raw files and the warehouse to the backup folder."""
+    try:
+        settings = Settings()
+        if not any(settings.raw_dir.rglob("*.parquet")):
+            raise FileNotFoundError(f"no raw files in {settings.raw_dir}")
+        copied = back_up_raw(settings)
+        folder = back_up_warehouse(settings, utc_now())
+    except Exception as exc:
+        raise _fail(exc) from exc
+    typer.echo(f"{copied} new raw files in {settings.backup_dir / 'raw'}")
+    typer.echo(f"warehouse: {folder or 'none yet, run `esa build`'}")
 
 
 @app.command()

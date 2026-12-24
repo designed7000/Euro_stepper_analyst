@@ -104,6 +104,12 @@ uv run esa daily             # each day: load new games, then build
 
 The data stays on your computer, in `lake/`. It is not in Git.
 
+`load`, `build`, `run`, `daily` and `runs promote` also save a copy in
+`~/Euro_stepper_backup`, and `uv run esa backup` does it at any time. Raw files are
+kept forever, and the warehouse for the last 7 days with a copy. To restore, copy the
+files back into `lake/`. The copy is on the same disk: set `ESA_BACKUP_DIR` to another
+drive to be safe from a disk that fails.
+
 Run `esa` from the clone, with `uv sync` and `uv run`. `esa` finds `lake/` and the
 dbt project in `warehouse/` from the location of its source files, so an install
 that copies the package somewhere else (`pip install .`, `uv tool install .`) does
