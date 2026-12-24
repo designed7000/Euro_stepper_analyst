@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="ESA_")
 
     lake_dir: Path = REPO_ROOT / "lake"
+    backup_dir: Path = Path.home() / "Euro_stepper_backup"
     first_season: int = 2015
     lookback_days: int = 3
     call_pause_s: float = 1.0
