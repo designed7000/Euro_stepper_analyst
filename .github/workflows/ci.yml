@@ -1,15 +1,85 @@
 name: ci
 
+# A pull request runs one time, not also for its push. main runs all tests.
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
-  test:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      slow: ${{ steps.find.outputs.slow }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # a pull request is checked out as a merge: its first parent is the base
+      - id: find
+        name: Does the model or training code change?
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "slow=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only HEAD^1 HEAD > changed.txt
+          cat changed.txt
+          if grep -qE '^(src/esa/(modules|train)/|src/esa/(parallel|devices|progress|seasons|settings|clock)\.py$|tests/(modules|train)/|tests/conftest\.py$|pyproject\.toml$|uv\.lock$|\.github/)' changed.txt; then
+            echo "slow=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "slow=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  quick:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
       - run: uv run ruff check .
-      - run: uv run pytest
+      - run: uv run pytest -m "not slow"
+
+  slow:
+    needs: changes
+    if: needs.changes.outputs.slow == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: maps and module
+            args: tests/modules/shot_dna/test_diet.py tests/modules/shot_dna/test_module.py
+          - group: player model
+            args: tests/modules/shot_dna/test_making.py
+          - group: training stages
+            args: tests/train/test_stages.py
+          # A new slow file runs here until it gets its own group.
+          - group: all other
+            args: >-
+              --ignore=tests/modules/shot_dna/test_diet.py
+              --ignore=tests/modules/shot_dna/test_module.py
+              --ignore=tests/modules/shot_dna/test_making.py
+              --ignore=tests/train/test_stages.py
+    name: slow (${{ matrix.group }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv run pytest -m slow ${{ matrix.args }}
+
+  # The ruleset of main requires a check with this name.
+  test:
+    needs: [changes, quick, slow]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All needed jobs passed
+        run: |
+          echo "changes=${{ needs.changes.result }} quick=${{ needs.quick.result }} slow=${{ needs.slow.result }} (slow needed: ${{ needs.changes.outputs.slow }})"
+          [ "${{ needs.changes.result }}" = success ]
+          [ "${{ needs.quick.result }}" = success ]
+          if [ "${{ needs.changes.outputs.slow }}" = true ]; then
+            [ "${{ needs.slow.result }}" = success ]
+          else
+            [ "${{ needs.changes.outputs.slow }}" = false ]
+          fi

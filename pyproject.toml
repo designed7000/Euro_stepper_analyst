@@ -34,6 +34,8 @@ packages = ["src/esa"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: trains models. CI runs these if the model or training code changes, and on main."]
+addopts = "--strict-markers"
 
 [tool.ruff]
 line-length = 100
