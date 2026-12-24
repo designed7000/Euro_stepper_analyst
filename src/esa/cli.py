@@ -4,6 +4,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from importlib.metadata import version as package_version
 
+import duckdb
 import typer
 
 from esa.backup import back_up_raw, back_up_warehouse
@@ -13,7 +14,7 @@ from esa.load.nba import fetch_game_log, fetch_player_index, fetch_shots
 from esa.load.raw_store import GAME_LOG, PLAYER_INDEX, SHOTS
 from esa.load.run import run_backfill, run_daily_load
 from esa.modules.contract import Module
-from esa.modules.runner import StepResult, run_modules
+from esa.modules.runner import StepResult, ensure_run_table, prepared_version, run_modules
 from esa.seasons import season_label, season_start_year
 from esa.settings import Settings
 from esa.train.cli import runs_app, train_app
@@ -21,6 +22,9 @@ from esa.train.promote import promoted_config
 from esa.warehouse import run_log
 from esa.warehouse.build import build_warehouse
 from esa.warehouse.db import connect
+
+# The owner trains these in stages and approves each one, so a run must not train them.
+_TRAINED_MODULES = {"shot_dna"}
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 app.add_typer(train_app, name="train")
@@ -94,6 +98,27 @@ def _print_step(result: StepResult) -> None:
     typer.echo(f"{result.module} {result.step} {season} {result.status} {result.seconds:.1f}s")
 
 
+def _without_untrained(con: duckdb.DuckDBPyConnection, modules: list[Module]) -> list[Module]:
+    """Leave out each trained module that has no promoted results of this version.
+
+    To run it would train all seasons, with no approval.
+    """
+    ensure_run_table(con)
+    ready = []
+    for module in modules:
+        name, version = module.manifest.name, module.manifest.version
+        stored = prepared_version(con, name)
+        if name in _TRAINED_MODULES and stored != version:
+            reason = f"the results are from version {stored}" if stored else "no promoted run yet"
+            typer.echo(
+                f"{name} skipped: {reason}, the code is {version}. "
+                "Train it with `esa train`, then `esa runs promote <name>`."
+            )
+        else:
+            ready.append(module)
+    return ready
+
+
 def _run(settings: Settings) -> None:
     """Run the analysis modules and record the run, with its own start and finish time."""
     con = connect(settings)
@@ -103,7 +128,7 @@ def _run(settings: Settings) -> None:
         try:
             run_modules(
                 con,
-                load_modules(settings),
+                _without_untrained(con, load_modules(settings)),
                 first_season=settings.first_season,
                 today=utc_now().date(),
                 on_step=_print_step,

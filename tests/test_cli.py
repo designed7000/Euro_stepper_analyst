@@ -1,5 +1,6 @@
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -8,7 +9,7 @@ from typer.testing import CliRunner
 from esa.cli import _build, _run, app, load_modules
 from esa.load.nba import SchemaError
 from esa.load.retry import LoadError
-from esa.modules.runner import StepResult
+from esa.modules.runner import StepResult, ensure_run_table
 from esa.settings import Settings
 from esa.warehouse.db import connect
 
@@ -99,6 +100,46 @@ def test_run_prints_one_line_for_each_step(monkeypatch):
     result = CliRunner().invoke(app, ["run"])
     assert "toy season 2025-26 ok 1.2s" in result.output
     assert "toy finalize - ok 0.5s" in result.output
+
+
+def _shot_dna(monkeypatch, *, promoted_version=None):
+    """Run `esa run` with a stand-in for Shot DNA. Return the result and the modules that ran."""
+    module = SimpleNamespace(manifest=SimpleNamespace(name="shot_dna", version="1.0.0+abc"))
+    other = SimpleNamespace(manifest=SimpleNamespace(name="toy", version="1"))
+    if promoted_version:
+        con = connect(Settings())
+        ensure_run_table(con)
+        con.execute(
+            "insert into ops.module_run (module, version, step, status, started_at, finished_at) "
+            "values ('shot_dna', ?, 'prepare', 'ok', now(), now())",
+            [promoted_version],
+        )
+        con.close()
+    ran = []
+    monkeypatch.setattr("esa.cli.load_modules", lambda settings: [module, other])
+    monkeypatch.setattr(
+        "esa.cli.run_modules",
+        lambda con, modules, **kw: ran.extend(m.manifest.name for m in modules),
+    )
+    return CliRunner().invoke(app, ["run"]), ran
+
+
+def test_run_skips_shot_dna_before_the_first_promote(monkeypatch):
+    result, ran = _shot_dna(monkeypatch)
+    assert result.exit_code == 0 and ran == ["toy"]
+    assert "shot_dna skipped" in result.output and "esa runs promote" in result.output
+
+
+def test_run_skips_shot_dna_if_the_model_code_is_newer_than_the_promoted_run(monkeypatch):
+    result, ran = _shot_dna(monkeypatch, promoted_version="0.9.0+abc")
+    assert result.exit_code == 0 and ran == ["toy"]
+    assert "shot_dna skipped" in result.output and "0.9.0+abc" in result.output
+
+
+def test_run_includes_shot_dna_after_a_promote(monkeypatch):
+    result, ran = _shot_dna(monkeypatch, promoted_version="1.0.0+abc")
+    assert result.exit_code == 0 and ran == ["shot_dna", "toy"]
+    assert "skipped" not in result.output
 
 
 def test_load_modules_returns_the_registry_modules():
