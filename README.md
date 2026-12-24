@@ -104,6 +104,9 @@ uv run esa daily             # each day: load new games, then build
 
 The data stays on your computer, in `lake/`. It is not in Git.
 
+`run` and `daily` skip Shot DNA until you have trained it (`esa train`) and promoted a
+run (`esa runs promote`). They also skip it when the model code changes after that.
+
 `load`, `build`, `run`, `daily` and `runs promote` also save a copy in
 `~/Euro_stepper_backup`, and `uv run esa backup` does it at any time. Raw files are
 kept forever, and the warehouse for the last 7 days with a copy. To restore, copy the

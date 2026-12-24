@@ -106,7 +106,8 @@ def ensure_run_table(con: duckdb.DuckDBPyConnection) -> None:
     )
 
 
-def _prepared_version(con: duckdb.DuckDBPyConnection, module: str) -> str | None:
+def prepared_version(con: duckdb.DuckDBPyConnection, module: str) -> str | None:
+    """The version of the stored results of a module. None if it never ran."""
     # fetchall: a fetchone leaves the result open, and con.register then fails.
     rows = con.execute(
         """
@@ -217,7 +218,7 @@ def _run_module(
 
     con.execute("begin transaction")
     try:
-        is_new = _prepared_version(con, manifest.name) != manifest.version
+        is_new = prepared_version(con, manifest.name) != manifest.version
         if is_new:
             con.execute(f"drop schema if exists {quote(manifest.name)} cascade")
         else:
