@@ -267,3 +267,14 @@ def test_ctrl_c_in_a_parallel_select_stops_the_workers(grid_shots):
     with listening(stop), pytest.raises(KeyboardInterrupt):
         select_config(grid_shots, GRID, workers=2)
     assert multiprocessing.active_children() == []
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_select_config_reports_each_fit_and_each_point(grid_shots, workers):
+    events = []
+    with listening(events.append):
+        select_config(grid_shots, GRID, workers=workers)
+    fits = [(e.done, e.total) for e in events if e.kind == "progress"]
+    assert fits == [(done, 8) for done in range(1, 9)]  # 2 smoothing x 2 k x 2 seeds
+    scored = [e.text for e in events if e.kind == "metric" and e.name == "heldout_ll"]
+    assert sorted(scored) == ["k=2 sigma=1.5", "k=2 sigma=3.0", "k=3 sigma=1.5", "k=3 sigma=3.0"]

@@ -466,7 +466,7 @@ def test_chain_diagnostics_do_not_hide_a_nan():
 
 
 def test_check_diagnostics_accepts_a_healthy_fit():
-    check_diagnostics(_fixed_posterior([1]), ShotDnaConfig())
+    assert check_diagnostics(_fixed_posterior([1]), ShotDnaConfig()) == []
 
 
 @pytest.mark.parametrize(
@@ -479,8 +479,14 @@ def test_check_diagnostics_accepts_a_healthy_fit():
     ],
 )
 def test_check_diagnostics_rejects_a_bad_fit(diagnostics, message):
-    with pytest.raises(ShotDnaError, match=message):
-        check_diagnostics(_fixed_posterior([1], **diagnostics), ShotDnaConfig())
+    broken = check_diagnostics(_fixed_posterior([1], **diagnostics), ShotDnaConfig())
+    assert len(broken) == 1 and message in broken[0]
+
+
+def test_check_diagnostics_names_each_broken_limit():
+    post = _fixed_posterior([1], max_rhat=1.5, divergences=50)
+    broken = check_diagnostics(post, ShotDnaConfig())
+    assert len(broken) == 2 and "r_hat" in broken[0] and "divergen" in broken[1]
 
 
 @pytest.mark.parametrize("basis_k", [0, 3])

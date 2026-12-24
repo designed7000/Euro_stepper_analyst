@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date
 
 import duckdb
@@ -418,3 +419,57 @@ def test_workers_choose_parallel_chains(full_run, monkeypatch, workers, parallel
     with pytest.raises(Stop):
         module._making(shots, "2025-26", stored)
     assert seen == [parallel]
+
+
+STRICT_LIMIT = replace(CONFIG, max_rhat_limit=1.05)
+
+
+def _run_season_with_diagnostics(full_run, monkeypatch, diagnostics, *, strict):
+    con = full_run[0]
+    module = ShotDna(STRICT_LIMIT, strict=strict)
+    ctx = Context(
+        con,
+        module.manifest,
+        published_seasons=published_seasons(2023, TODAY),
+        current_season="2025-26",
+    )
+    monkeypatch.setattr(
+        "esa.modules.shot_dna.making.chain_diagnostics", lambda samples: diagnostics
+    )
+    events = []
+    with listening(events.append):
+        module.run_season(ctx, "2024-25")
+    return events
+
+
+def _flags(con):
+    return con.execute(
+        """
+        select metric from shot_dna.validation
+        where step = 'season' and season = '2024-25' and check_name = 'flag' and value = 1.0
+        """
+    ).fetchall()
+
+
+def test_strict_module_raises_on_bad_rhat(rolled_back, full_run, monkeypatch):
+    with pytest.raises(ShotDnaError, match="r_hat"):
+        _run_season_with_diagnostics(full_run, monkeypatch, (1.2, 10.0), strict=True)
+
+
+def test_non_strict_module_saves_and_flags(rolled_back, full_run, monkeypatch):
+    con, _ = rolled_back
+    con.execute("delete from shot_dna.player_making where season = '2024-25'")
+    events = _run_season_with_diagnostics(full_run, monkeypatch, (1.2, 10.0), strict=False)
+    assert _count(con, "player_making", "2024-25") > 0
+    assert _flags(con) == [("max_rhat",)]
+    warned = [e for e in events if e.kind == "warning"]
+    assert [(e.step, e.season, e.name) for e in warned] == [("player_model", "2024-25", "max_rhat")]
+    assert "r_hat 1.200" in warned[0].text
+
+
+def test_non_finite_diagnostics_are_flagged_too(rolled_back, full_run, monkeypatch):
+    con, _ = rolled_back
+    nan = float("nan")
+    events = _run_season_with_diagnostics(full_run, monkeypatch, (nan, nan), strict=False)
+    assert _flags(con) == [("finite",)]
+    assert [e.name for e in events if e.kind == "warning"] == ["finite"]

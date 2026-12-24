@@ -2,14 +2,23 @@
 
 import contextlib
 import multiprocessing
+import os
 import signal
+import threading
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 
-def _ignore_interrupt() -> None:
-    """A worker leaves Ctrl-C to the parent, which then stops all workers."""
+def _exit_with_parent() -> None:
+    multiprocessing.parent_process().join()
+    os._exit(1)
+
+
+def _start_worker() -> None:
+    # A worker leaves Ctrl-C to the parent, which then stops all workers.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # A killed parent (Force Quit, out of memory) stops nothing, so each worker watches it.
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
 
 
 def _call_with_one_thread(function: Callable, args: tuple):
@@ -47,7 +56,7 @@ def in_workers(
     pool = ProcessPoolExecutor(
         max_workers=min(workers, len(tasks)),
         mp_context=multiprocessing.get_context("spawn"),
-        initializer=_ignore_interrupt,
+        initializer=_start_worker,
     )
     try:
         futures = [pool.submit(_call_with_one_thread, function, task) for task in tasks]

@@ -85,19 +85,23 @@ def chain_diagnostics(samples: Mapping[str, Any]) -> tuple[float, float]:
     return float(r_hat.max()), float(n_eff.min())
 
 
-def check_diagnostics(post: Posterior, config: ShotDnaConfig) -> None:
-    """Raise ShotDnaError for a fit that must not replace the last good results."""
+def broken_limits(post: Posterior, config: ShotDnaConfig) -> list[tuple[str, str]]:
+    """(name, message) of each limit that the fit breaks. No limit, no rows."""
     if not (np.isfinite(post.max_rhat) and np.isfinite(post.min_ess)):
-        raise ShotDnaError("MCMC diagnostics are not finite")
+        return [("finite", "MCMC diagnostics are not finite")]
+    broken = []
     if post.max_rhat > config.max_rhat_limit:
-        raise ShotDnaError(
-            f"MCMC did not converge: r_hat {post.max_rhat:.3f} > {config.max_rhat_limit}"
-        )
-    share = post.divergences / len(post.mu)
-    if share > config.max_divergence_share:
-        raise ShotDnaError(
-            f"MCMC has too many divergences: {post.divergences} of {len(post.mu)} draws"
-        )
+        message = f"MCMC did not converge: r_hat {post.max_rhat:.3f} > {config.max_rhat_limit}"
+        broken.append(("max_rhat", message))
+    if post.divergences / len(post.mu) > config.max_divergence_share:
+        message = f"MCMC has too many divergences: {post.divergences} of {len(post.mu)} draws"
+        broken.append(("divergences", message))
+    return broken
+
+
+def check_diagnostics(post: Posterior, config: ShotDnaConfig) -> list[str]:
+    """The broken limits as text. A fit with any must not replace the last good results."""
+    return [message for _, message in broken_limits(post, config)]
 
 
 def fit_effects(
