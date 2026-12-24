@@ -204,6 +204,26 @@ class StepLog:
         self._report(StepResult(self._manifest.name, self.step, self.season, status, seconds))
 
 
+def _core_fingerprint(con: duckdb.DuckDBPyConnection) -> dict[str, tuple]:
+    """Columns, row count and hash of each table in core. The order of the rows has no effect."""
+    names = con.execute(
+        "select table_name from information_schema.tables where table_schema = 'core'"
+    ).fetchall()
+    return {
+        name: (
+            stored_columns(con, "core", name),
+            con.execute(f"select count(*), sum(hash(t)) from core.{quote(name)} t").fetchall(),
+        )
+        for (name,) in names
+    }
+
+
+def _changed(before: dict[str, tuple], after: dict[str, tuple]) -> str:
+    """The names of the core tables that differ, as text. Empty if there are none."""
+    names = sorted(before.keys() | after.keys())
+    return ", ".join(name for name in names if before.get(name) != after.get(name))
+
+
 def _run_module(
     con: duckdb.DuckDBPyConnection,
     module: Module,
@@ -215,6 +235,7 @@ def _run_module(
     manifest = module.manifest
     ctx = Context(con, manifest, published_seasons=seasons, current_season=current)
     log = StepLog(con, manifest, now, report)
+    core = _core_fingerprint(con)
 
     con.execute("begin transaction")
     try:
@@ -244,12 +265,22 @@ def _run_module(
         log.begin("finalize")
         module.finalize(ctx)
         log.end()
+        # The Context does not permit this, but Python cannot stop code that goes around it.
+        if changed := _changed(core, _core_fingerprint(con)):
+            raise ModuleError(f"the module changed core ({changed})")
         con.execute("commit")
     except BaseException as exc:
         # A failed commit has already ended the transaction.
         with contextlib.suppress(duckdb.TransactionException):
             con.execute("rollback")
         message = run_log.error_message(exc)
+        # The rollback cannot undo a change that the module committed itself.
+        with contextlib.suppress(duckdb.Error):
+            if changed := _changed(core, _core_fingerprint(con)):
+                message += (
+                    f". core is still changed ({changed}): "
+                    "run `esa build`, or restore the warehouse from the backup"
+                )
         # A dead connection must not hide the cause of the failure.
         with contextlib.suppress(duckdb.Error):
             log.end("failed", message)
