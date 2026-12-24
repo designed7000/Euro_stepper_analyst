@@ -246,8 +246,12 @@ def _player_seasons(
 class ShotDna:
     """Where a player shoots, how well, and which players are similar."""
 
-    def __init__(self, config: ShotDnaConfig | None = None) -> None:
+    def __init__(
+        self, config: ShotDnaConfig | None = None, *, workers: int = 1, strict: bool = True
+    ) -> None:
         self.config = config or ShotDnaConfig()
+        self.workers = workers  # not in the config: it must not change the module version
+        self.strict = strict
         self.manifest = manifest_for(self.config)
 
     def prepare(self, ctx: Context) -> None:
@@ -260,7 +264,7 @@ class ShotDna:
         shots = ctx.read(_SHOTS, seasons=seasons, columns=columns)
 
         with progress.step("maps.select"):
-            selection = select_config(shots, cfg)
+            selection = select_config(shots, cfg, workers=self.workers)
         point = f"k={selection.k} sigma={selection.sigma_ft}"
         progress.metric("maps.select", "chosen_k", selection.k, text=point)
         progress.emit(progress.Event("start", "maps.fit"))
@@ -284,6 +288,7 @@ class ShotDna:
             seeds=cfg.nmf_seeds,
             max_iter=cfg.nmf_max_iter,
             base_seed=cfg.seed,
+            workers=self.workers,
         )
         owner = cell_owner(H, weights(X, H, max_iter=cfg.nmf_max_iter).mean(axis=0))
         centers = cell_centers(cfg.cell_ft)
@@ -377,7 +382,14 @@ class ShotDna:
         if fit.empty:
             return None
         _, X = densities(fit, cell_ft=cfg.cell_ft, sigma_ft=stored.sigma_ft)
-        H, _ = fit_bases(X, stored.k, seeds=1, max_iter=cfg.nmf_max_iter, base_seed=cfg.seed)
+        H, _ = fit_bases(
+            X,
+            stored.k,
+            seeds=1,
+            max_iter=cfg.nmf_max_iter,
+            base_seed=cfg.seed,
+            workers=self.workers,
+        )
         return align_bases(stored.H, H)
 
     def _player_dna(self, shots: pd.DataFrame, season: str, stored: _Stored) -> pd.DataFrame:
@@ -426,7 +438,8 @@ class ShotDna:
 
         progress.emit(progress.Event("start", "player_model"))
         rows = aggregate(half, bin_width=cfg.logit_bin_width)
-        post = fit_effects(rows, n_bases=stored.k, config=cfg)
+        parallel = self.workers > 1
+        post = fit_effects(rows, n_bases=stored.k, config=cfg, parallel=parallel)
         progress.metric("player_model", "max_rhat", post.max_rhat)
         progress.metric("player_model", "divergences", post.divergences)
         check_diagnostics(post, cfg)
@@ -441,7 +454,10 @@ class ShotDna:
         progress.emit(progress.Event("start", "coverage"))
         half_a, half_b = split_by_game(half)
         post_a = fit_effects(
-            aggregate(half_a, bin_width=cfg.logit_bin_width), n_bases=stored.k, config=cfg
+            aggregate(half_a, bin_width=cfg.logit_bin_width),
+            n_bases=stored.k,
+            config=cfg,
+            parallel=parallel,
         )
         held_out = coverage(post_a, aggregate(half_b, bin_width=cfg.logit_bin_width), seed=cfg.seed)
         by_key = held_out.set_index(["metric", "subgroup"])["value"]

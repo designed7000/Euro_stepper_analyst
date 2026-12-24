@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +17,7 @@ class Settings(BaseSettings):
     call_pause_s: float = 1.0
     call_timeout_s: int = 60
     call_attempts: int = 4
+    train_workers: int = Field(default=4, ge=1)
 
     @property
     def raw_dir(self) -> Path:
